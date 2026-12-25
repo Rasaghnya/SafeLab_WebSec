@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -20,7 +20,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { formatUserFacingError } from '../lib/firebase.ts';
 import { api } from '../services/api.ts';
+import { firestoreService } from '../services/firestoreService.ts';
 import {
   formatDateTime,
   formatDuration,
@@ -34,21 +36,33 @@ export function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadDashboard = async () => {
+  const loadDashboard = useCallback(async () => {
     setError(null);
     try {
-      const data = await api.getDashboard();
+      const data = await firestoreService.getDashboardStats();
       setStats(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load dashboard metrics.');
+      setError(formatUserFacingError(err, 'Unable to load dashboard metrics from Firestore.'));
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     void loadDashboard();
-  }, []);
+  }, [loadDashboard]);
+
+  const handleDownloadLatestPdf = async () => {
+    if (!stats?.latestScan) return;
+    try {
+      const detail = await firestoreService.getScanWithFindings(stats.latestScan.id);
+      if (detail) {
+        await api.downloadPdfReport(detail.scan, detail.findings);
+      }
+    } catch (err) {
+      setError(formatUserFacingError(err, 'Unable to generate PDF report.'));
+    }
+  };
 
   if (loading) {
     return (
@@ -71,7 +85,7 @@ export function Dashboard() {
         <p className="mt-1 text-sm text-red-200/80">{error ?? 'Unexpected error occurred.'}</p>
         <button
           type="button"
-          onClick={loadDashboard}
+          onClick={() => void loadDashboard()}
           className="mt-4 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-sky-600 hover:bg-sky-500 rounded-md cursor-pointer"
         >
           <RefreshCw className="w-4 h-4" />
@@ -88,20 +102,19 @@ export function Dashboard() {
 
   return (
     <div className="space-y-8">
-      {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-100">
             Security Assessment Overview
           </h1>
           <p className="mt-1 text-sm text-slate-400">
-            Live metrics retrieved directly from SQLite scan records.
+            Private metrics loaded from Cloud Firestore for your signed-in account.
           </p>
         </div>
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
-            onClick={loadDashboard}
+            onClick={() => void loadDashboard()}
             className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-300 border border-[#1f2a3e] hover:bg-[#162033] rounded-md transition-colors cursor-pointer whitespace-nowrap"
           >
             <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -117,7 +130,7 @@ export function Dashboard() {
         </div>
       </div>
 
-      {/* Primary KPI Row */}
+      {/* KPI Row */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Summary statistics">
         <div className="rounded-lg border border-[#1f2a3e] bg-[#111827] p-5">
           <p className="text-xs font-medium text-slate-400">Total Scans Performed</p>
@@ -158,18 +171,12 @@ export function Dashboard() {
             <span className="text-sm font-normal text-slate-500"> / {stats.activeWebhookCount}</span>
           </p>
           <div className="mt-2 flex items-center gap-2 text-xs">
-            <Link
-              to="/schedules"
-              className="inline-flex items-center gap-1 font-medium text-sky-400 hover:text-sky-300"
-            >
+            <Link to="/schedules" className="inline-flex items-center gap-1 font-medium text-sky-400 hover:text-sky-300">
               <CalendarClock className="w-3.5 h-3.5" aria-hidden="true" />
               Schedules
             </Link>
             <span className="text-slate-600" aria-hidden="true">·</span>
-            <Link
-              to="/alerts"
-              className="inline-flex items-center gap-1 font-medium text-sky-400 hover:text-sky-300"
-            >
+            <Link to="/alerts" className="inline-flex items-center gap-1 font-medium text-sky-400 hover:text-sky-300">
               <Webhook className="w-3.5 h-3.5" aria-hidden="true" />
               Alerts
             </Link>
@@ -177,19 +184,18 @@ export function Dashboard() {
         </div>
       </section>
 
-      {/* Empty State when no scans have been run */}
       {stats.totalScans === 0 ? (
         <section className="rounded-lg border border-[#1f2a3e] bg-[#111827] p-8 sm:p-10">
           <div className="max-w-2xl">
             <div className="flex items-center gap-2.5 text-sky-400">
               <ShieldCheck className="w-5 h-5" aria-hidden="true" />
-              <span className="text-sm font-medium">Database ready · 0 scans stored</span>
+              <span className="text-sm font-medium">Firestore connected · 0 scans stored</span>
             </div>
             <h2 className="mt-3 text-xl font-semibold text-slate-100">
               Run your first authorized security assessment
             </h2>
             <p className="mt-2 text-sm text-slate-400 leading-relaxed">
-              SafeLab intentionally displays zero fabricated statistics. Start a scan against a website you own or have explicit permission to assess, and real findings from the scanning engine will populate these charts and tables from SQLite.
+              SafeLab stores zero fabricated statistics. Start a scan against a website you own or have explicit permission to assess, and verified results will persist privately in Cloud Firestore under your account.
             </p>
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <Link
@@ -207,41 +213,15 @@ export function Dashboard() {
               </Link>
             </div>
           </div>
-
-          <div className="mt-8 pt-6 border-t border-[#1f2a3e] grid grid-cols-1 md:grid-cols-3 gap-6 text-sm">
-            <div>
-              <p className="font-medium text-slate-200">Passive Checks Only</p>
-              <p className="mt-1 text-slate-400 leading-relaxed">
-                Inspects security headers, cookie flags, TLS certificates, fixed safe paths, and passive exposure indicators without exploitation.
-              </p>
-            </div>
-            <div>
-              <p className="font-medium text-slate-200">Transparent Scoring Rubric</p>
-              <p className="mt-1 text-slate-400 leading-relaxed">
-                Base score starts at 100. Critical (-25), High (-15), Medium (-8), Low (-4), Informational (0). Missing headers are never Critical.
-              </p>
-            </div>
-            <div>
-              <p className="font-medium text-slate-200">Automated Alert Webhooks</p>
-              <p className="mt-1 text-slate-400 leading-relaxed">
-                Completed scans containing Critical or High findings can notify configured HTTPS endpoints with HMAC-SHA256 signed payloads.
-              </p>
-            </div>
-          </div>
         </section>
       ) : (
         <>
-          {/* Severity Chart + Latest Scan Summary */}
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
             <div className="lg:col-span-7 rounded-lg border border-[#1f2a3e] bg-[#111827] p-6 flex flex-col">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <div>
-                  <h2 className="text-base font-semibold text-slate-100">
-                    Security Findings Distribution
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-400">
-                    Aggregated across all completed scans in SQLite
-                  </p>
+                  <h2 className="text-base font-semibold text-slate-100">Security Findings Distribution</h2>
+                  <p className="mt-0.5 text-xs text-slate-400">Aggregated across completed scans in Firestore</p>
                 </div>
                 <div className="flex items-center gap-3 text-xs tabular-nums">
                   <span className="text-yellow-400">{mediumCount} Medium</span>
@@ -252,10 +232,7 @@ export function Dashboard() {
 
               <div className="mt-6 h-60 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={stats.severityDistribution}
-                    margin={{ top: 8, right: 12, left: -16, bottom: 4 }}
-                  >
+                  <BarChart data={stats.severityDistribution} margin={{ top: 8, right: 12, left: -16, bottom: 4 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1f2a3e" vertical={false} />
                     <XAxis
                       dataKey="severity"
@@ -283,10 +260,7 @@ export function Dashboard() {
                     />
                     <Bar dataKey="count" radius={[4, 4, 0, 0]} maxBarSize={54}>
                       {stats.severityDistribution.map((entry) => (
-                        <Cell
-                          key={entry.severity}
-                          fill={SEVERITY_STYLES[entry.severity].bar}
-                        />
+                        <Cell key={entry.severity} fill={SEVERITY_STYLES[entry.severity].bar} />
                       ))}
                     </Bar>
                   </BarChart>
@@ -308,11 +282,7 @@ export function Dashboard() {
                     <div className="flex items-baseline justify-between gap-4 border-t border-[#1f2a3e] pt-4">
                       <div>
                         <p className="text-xs text-slate-400">Posture Score</p>
-                        <p
-                          className={`mt-1 font-mono text-3xl font-semibold tabular-nums ${scoreColorClass(
-                            stats.latestScan.securityScore
-                          )}`}
-                        >
+                        <p className={`mt-1 font-mono text-3xl font-semibold tabular-nums ${scoreColorClass(stats.latestScan.securityScore)}`}>
                           {stats.latestScan.securityScore ?? '—'}
                           <span className="text-sm text-slate-500">/100</span>
                         </p>
@@ -324,9 +294,7 @@ export function Dashboard() {
                         </p>
                       </div>
                     </div>
-                    <p className="text-xs text-slate-400 leading-relaxed">
-                      {stats.latestScan.assessmentSummary}
-                    </p>
+                    <p className="text-xs text-slate-400 leading-relaxed">{stats.latestScan.assessmentSummary}</p>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-slate-400">
                       <span>{stats.latestScan.totalFindings} findings</span>
                       <span aria-hidden="true">·</span>
@@ -336,9 +304,7 @@ export function Dashboard() {
                     </div>
                   </div>
                 ) : (
-                  <p className="mt-4 text-sm text-slate-400">
-                    No completed scans available yet.
-                  </p>
+                  <p className="mt-4 text-sm text-slate-400">No completed scans available yet.</p>
                 )}
               </div>
 
@@ -351,32 +317,27 @@ export function Dashboard() {
                     View Full Report
                     <ArrowRight className="w-4 h-4" aria-hidden="true" />
                   </Link>
-                  <a
-                    href={api.getPdfDownloadUrl(stats.latestScan.id)}
-                    className="text-xs font-medium text-slate-300 hover:text-white"
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadLatestPdf()}
+                    className="text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
                   >
                     Download PDF
-                  </a>
+                  </button>
                 </div>
               )}
             </div>
           </section>
 
-          {/* Trend Analytics Over Completed Scans */}
           <section className="rounded-lg border border-[#1f2a3e] bg-[#111827] p-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <h2 className="text-base font-semibold text-slate-100">
-                  Posture Score Trend Analytics
-                </h2>
+                <h2 className="text-base font-semibold text-slate-100">Posture Score Trend Analytics</h2>
                 <p className="mt-0.5 text-xs text-slate-400">
                   Chronological score trajectory across the last {stats.trendSeries.length} completed assessment(s)
                 </p>
               </div>
-              <Link
-                to="/schedules"
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-400 hover:text-sky-300 whitespace-nowrap"
-              >
+              <Link to="/schedules" className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-400 hover:text-sky-300 whitespace-nowrap">
                 <CalendarClock className="w-3.5 h-3.5" aria-hidden="true" />
                 Configure recurring scans
               </Link>
@@ -384,15 +345,12 @@ export function Dashboard() {
 
             {stats.trendSeries.length < 2 ? (
               <div className="mt-5 rounded-md border border-[#1f2a3e] bg-[#0b1120]/70 px-5 py-7 text-center text-xs text-slate-400">
-                Complete at least 2 scans (manual or scheduled daily/weekly) to visualize posture score trends over time.
+                Complete at least 2 scans to visualize posture score trends over time.
               </div>
             ) : (
               <div className="mt-5 h-56 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart
-                    data={stats.trendSeries}
-                    margin={{ top: 10, right: 12, left: -16, bottom: 4 }}
-                  >
+                  <AreaChart data={stats.trendSeries} margin={{ top: 10, right: 12, left: -16, bottom: 4 }}>
                     <defs>
                       <linearGradient id="scoreTrendFill" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="5%" stopColor="#38bdf8" stopOpacity={0.28} />
@@ -438,18 +396,13 @@ export function Dashboard() {
             )}
           </section>
 
-          {/* Recent Scan History */}
           <section className="rounded-lg border border-[#1f2a3e] bg-[#111827]">
             <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-[#1f2a3e]">
               <h2 className="text-base font-semibold text-slate-100">Recent Scan History</h2>
-              <Link
-                to="/history"
-                className="text-xs font-medium text-sky-400 hover:text-sky-300 whitespace-nowrap"
-              >
+              <Link to="/history" className="text-xs font-medium text-sky-400 hover:text-sky-300 whitespace-nowrap">
                 View all scans
               </Link>
             </div>
-
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left border-collapse">
                 <thead>
@@ -482,23 +435,12 @@ export function Dashboard() {
                         {scan.status === 'completed' ? scan.totalFindings : '—'}
                       </td>
                       <td className="py-3.5 px-4 text-xs capitalize whitespace-nowrap">
-                        <span
-                          className={
-                            scan.status === 'completed'
-                              ? 'text-emerald-400'
-                              : scan.status === 'failed'
-                              ? 'text-red-400'
-                              : 'text-sky-400'
-                          }
-                        >
+                        <span className={scan.status === 'completed' ? 'text-emerald-400' : 'text-red-400'}>
                           {scan.status}
                         </span>
                       </td>
                       <td className="py-3.5 px-6 text-right whitespace-nowrap">
-                        <Link
-                          to={`/scans/${scan.id}`}
-                          className="text-xs font-medium text-sky-400 hover:text-sky-300"
-                        >
+                        <Link to={`/scans/${scan.id}`} className="text-xs font-medium text-sky-400 hover:text-sky-300">
                           View
                         </Link>
                       </td>

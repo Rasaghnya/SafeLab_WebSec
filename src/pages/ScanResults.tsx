@@ -3,17 +3,15 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
-  CheckCircle2,
   ChevronRight,
-  Clock,
   Download,
-  Loader2,
   RotateCw,
   Search,
   Trash2,
-  XCircle,
 } from 'lucide-react';
+import { formatUserFacingError } from '../lib/firebase.ts';
 import { api } from '../services/api.ts';
+import { firestoreService } from '../services/firestoreService.ts';
 import {
   formatDateTime,
   formatDuration,
@@ -39,43 +37,53 @@ export function ScanResults() {
   const [search, setSearch] = useState('');
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
-  const fetchScan = useCallback(async () => {
+  const loadScan = useCallback(async () => {
     if (!id) return;
+    setLoading(true);
     try {
-      const data = await api.getScan(id);
-      setScan(data.scan);
-      setFindings(data.findings);
-      setError(null);
+      const data = await firestoreService.getScanWithFindings(id);
+      if (!data) {
+        setError('Scan record was not found in your account.');
+        setScan(null);
+        setFindings([]);
+      } else {
+        setScan(data.scan);
+        setFindings(data.findings);
+        setError(null);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load scan results.');
+      setError(formatUserFacingError(err, 'Unable to load scan results.'));
     } finally {
       setLoading(false);
     }
   }, [id]);
 
   useEffect(() => {
-    setLoading(true);
-    void fetchScan();
-  }, [fetchScan]);
+    void loadScan();
+  }, [loadScan]);
 
-  // Poll cleanly while scan is running
-  useEffect(() => {
-    if (!scan || (scan.status !== 'running' && scan.status !== 'pending')) return;
-    const timer = window.setInterval(() => {
-      void fetchScan();
-    }, 650);
-    return () => window.clearInterval(timer);
-  }, [scan, fetchScan]);
+  const handleDownloadPdf = async () => {
+    if (!scan) return;
+    setDownloadingPdf(true);
+    try {
+      await api.downloadPdfReport(scan, findings);
+    } catch (err) {
+      setError(formatUserFacingError(err, 'Failed to download PDF report.'));
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
 
   const handleDelete = async () => {
     if (!scan) return;
     setDeleting(true);
     try {
-      await api.deleteScan(scan.id);
+      await firestoreService.deleteScan(scan.id);
       navigate('/history');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete scan.');
+      setError(formatUserFacingError(err, 'Failed to delete scan.'));
       setDeleting(false);
       setDeleteOpen(false);
     }
@@ -120,10 +128,7 @@ export function ScanResults() {
       <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-6">
         <h1 className="text-lg font-semibold text-red-300">Scan not available</h1>
         <p className="mt-1 text-sm text-red-200/80">{error ?? 'Scan record was not found.'}</p>
-        <Link
-          to="/history"
-          className="mt-4 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-sky-600 hover:bg-sky-500 rounded-md"
-        >
+        <Link to="/history" className="mt-4 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-sky-600 hover:bg-sky-500 rounded-md">
           <ArrowLeft className="w-4 h-4" />
           Back to Scan History
         </Link>
@@ -131,16 +136,11 @@ export function ScanResults() {
     );
   }
 
-  const isRunning = scan.status === 'running' || scan.status === 'pending';
-
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
         <div className="min-w-0">
-          <Link
-            to="/history"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-200"
-          >
+          <Link to="/history" className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-200">
             <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
             Scan History
           </Link>
@@ -164,13 +164,15 @@ export function ScanResults() {
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {scan.status === 'completed' && (
-            <a
-              href={api.getPdfDownloadUrl(scan.id)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-white bg-sky-600 hover:bg-sky-500 rounded-md transition-colors whitespace-nowrap"
+            <button
+              type="button"
+              disabled={downloadingPdf}
+              onClick={() => void handleDownloadPdf()}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-white bg-sky-600 hover:bg-sky-500 rounded-md transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
-              Download PDF
-            </a>
+              {downloadingPdf ? 'Generating...' : 'Download PDF'}
+            </button>
           )}
           <Link
             to={`/scan/new?target=${encodeURIComponent(scan.targetUrl)}`}
@@ -190,54 +192,6 @@ export function ScanResults() {
         </div>
       </div>
 
-      {/* Live Progress View */}
-      {isRunning && (
-        <section className="rounded-lg border border-[#1f2a3e] bg-[#111827] p-6 space-y-5">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2.5">
-              <Loader2 className="w-4 h-4 text-sky-400 animate-spin" aria-hidden="true" />
-              <h2 className="text-base font-semibold text-slate-100">{scan.currentStage}</h2>
-            </div>
-            <span className="font-mono text-sm font-semibold text-sky-400 tabular-nums">
-              {scan.progressPercent}%
-            </span>
-          </div>
-
-          <div className="h-2 w-full rounded-full bg-[#1f2a3e] overflow-hidden">
-            <div
-              className="h-full bg-sky-500 transition-all duration-300"
-              style={{ width: `${Math.max(4, scan.progressPercent)}%` }}
-            />
-          </div>
-
-          <ul className="divide-y divide-[#1f2a3e] text-sm">
-            {scan.stageLog.map((stage) => (
-              <li key={stage.module} className="flex items-start justify-between gap-4 py-3">
-                <div className="flex items-start gap-2.5 min-w-0">
-                  {stage.status === 'done' ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 mt-0.5 shrink-0" />
-                  ) : stage.status === 'running' ? (
-                    <Loader2 className="w-4 h-4 text-sky-400 mt-0.5 animate-spin shrink-0" />
-                  ) : stage.status === 'error' ? (
-                    <XCircle className="w-4 h-4 text-red-400 mt-0.5 shrink-0" />
-                  ) : (
-                    <Clock className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
-                  )}
-                  <div className="min-w-0">
-                    <p className="font-medium text-slate-200">{stage.label}</p>
-                    <p className="text-xs text-slate-400">{stage.message}</p>
-                  </div>
-                </div>
-                <span className="text-xs capitalize text-slate-400 whitespace-nowrap">
-                  {stage.status}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {/* Failed State */}
       {scan.status === 'failed' && (
         <section className="rounded-lg border border-red-500/35 bg-red-500/10 p-6 space-y-2">
           <div className="flex items-center gap-2 text-red-300">
@@ -250,7 +204,6 @@ export function ScanResults() {
         </section>
       )}
 
-      {/* Completed Assessment Summary */}
       {scan.status === 'completed' && (
         <>
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -265,36 +218,26 @@ export function ScanResults() {
                 </div>
                 <p className="mt-1 text-sm font-medium text-slate-200">{scan.assessmentBand}</p>
               </div>
-              <p className="mt-4 text-xs text-slate-400 leading-relaxed">
-                {scan.assessmentSummary}
-              </p>
+              <p className="mt-4 text-xs text-slate-400 leading-relaxed">{scan.assessmentSummary}</p>
             </div>
 
             <div className="lg:col-span-8 rounded-lg border border-[#1f2a3e] bg-[#111827] p-6 flex flex-col justify-between gap-6">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
                 <div>
                   <p className="text-xs text-slate-400">HTTP Status</p>
-                  <p className="mt-1 font-mono font-semibold text-slate-100 tabular-nums">
-                    {scan.httpStatusCode ?? '—'}
-                  </p>
+                  <p className="mt-1 font-mono font-semibold text-slate-100 tabular-nums">{scan.httpStatusCode ?? '—'}</p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-400">Scan Duration</p>
-                  <p className="mt-1 font-mono font-semibold text-slate-100 tabular-nums">
-                    {formatDuration(scan.durationMs)}
-                  </p>
+                  <p className="mt-1 font-mono font-semibold text-slate-100 tabular-nums">{formatDuration(scan.durationMs)}</p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-400">Redirects</p>
-                  <p className="mt-1 font-mono font-semibold text-slate-100 tabular-nums">
-                    {scan.redirectCount}
-                  </p>
+                  <p className="mt-1 font-mono font-semibold text-slate-100 tabular-nums">{scan.redirectCount}</p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-400">Total Findings</p>
-                  <p className="mt-1 font-mono font-semibold text-slate-100 tabular-nums">
-                    {scan.totalFindings}
-                  </p>
+                  <p className="mt-1 font-mono font-semibold text-slate-100 tabular-nums">{scan.totalFindings}</p>
                 </div>
               </div>
 
@@ -307,9 +250,7 @@ export function ScanResults() {
                   { label: 'Info', count: scan.infoCount, color: 'text-slate-400' },
                 ].map((item) => (
                   <div key={item.label}>
-                    <p className={`font-mono text-2xl font-semibold tabular-nums ${item.color}`}>
-                      {item.count}
-                    </p>
+                    <p className={`font-mono text-2xl font-semibold tabular-nums ${item.color}`}>{item.count}</p>
                     <p className="mt-0.5 text-xs text-slate-400">{item.label}</p>
                   </div>
                 ))}
@@ -317,7 +258,6 @@ export function ScanResults() {
             </div>
           </section>
 
-          {/* Findings Table */}
           <section className="rounded-lg border border-[#1f2a3e] bg-[#111827]">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 px-6 py-4 border-b border-[#1f2a3e]">
               <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0b1120] rounded-md border border-[#1f2a3e]">
@@ -337,16 +277,13 @@ export function ScanResults() {
                     type="button"
                     onClick={() => setFilter(tab.id)}
                     className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                      filter === tab.id
-                        ? 'bg-[#1e293b] text-slate-100'
-                        : 'text-slate-400 hover:text-slate-200'
+                      filter === tab.id ? 'bg-[#1e293b] text-slate-100' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
                     {tab.label}
                   </button>
                 ))}
               </div>
-
               <div className="relative w-full lg:w-64">
                 <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
                 <input
@@ -373,21 +310,14 @@ export function ScanResults() {
                   >
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <SeverityLabel
-                          severity={finding.severity}
-                          isPass={finding.status === 'pass'}
-                        />
+                        <SeverityLabel severity={finding.severity} isPass={finding.status === 'pass'} />
                         <span className="text-xs text-slate-400">{finding.module}</span>
                         {finding.scoreDeduction > 0 && (
-                          <span className="font-mono text-xs text-slate-500 tabular-nums">
-                            -{finding.scoreDeduction} pts
-                          </span>
+                          <span className="font-mono text-xs text-slate-500 tabular-nums">-{finding.scoreDeduction} pts</span>
                         )}
                       </div>
                       <p className="text-sm font-medium text-slate-100">{finding.title}</p>
-                      <p className="text-xs text-slate-400 line-clamp-2 max-w-3xl">
-                        {finding.description}
-                      </p>
+                      <p className="text-xs text-slate-400 line-clamp-2 max-w-3xl">{finding.description}</p>
                     </div>
                     <div className="flex items-center gap-1.5 text-xs font-medium text-sky-400 shrink-0 whitespace-nowrap">
                       Details
@@ -399,14 +329,11 @@ export function ScanResults() {
             )}
           </section>
 
-          {/* Module Checklist */}
           {scan.moduleChecks.length > 0 && (
             <section className="rounded-lg border border-[#1f2a3e] bg-[#111827]">
               <div className="px-6 py-4 border-b border-[#1f2a3e]">
                 <h2 className="text-base font-semibold text-slate-100">Module Inspection Checklist</h2>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  Individual check outcomes recorded during execution
-                </p>
+                <p className="mt-0.5 text-xs text-slate-400">Individual check outcomes recorded during execution</p>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left border-collapse">
@@ -452,7 +379,7 @@ export function ScanResults() {
       <ConfirmDialog
         open={deleteOpen}
         title="Delete scan record?"
-        description={`This will permanently remove scan ${scan.id} and all associated findings from SQLite.`}
+        description={`This will permanently remove scan ${scan.id} and all associated findings from Cloud Firestore.`}
         confirmLabel="Delete Scan"
         destructive
         busy={deleting}

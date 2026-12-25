@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, Check, Copy, ExternalLink } from 'lucide-react';
-import { api } from '../services/api.ts';
+import { formatUserFacingError } from '../lib/firebase.ts';
+import { firestoreService } from '../services/firestoreService.ts';
 import type { FindingRecord, ScanRecord } from '../types.ts';
 import { SeverityLabel } from '../components/SeverityLabel.tsx';
 
@@ -16,15 +17,19 @@ export function FindingDetails() {
   useEffect(() => {
     if (!id || !findingId) return;
     setLoading(true);
-    api
-      .getFinding(id, Number(findingId))
+    firestoreService
+      .getFinding(id, findingId)
       .then((data) => {
-        setScan(data.scan);
-        setFinding(data.finding);
-        setError(null);
+        if (!data) {
+          setError('The requested finding does not exist in your account.');
+        } else {
+          setScan(data.scan);
+          setFinding(data.finding);
+          setError(null);
+        }
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Unable to load finding details.');
+        setError(formatUserFacingError(err, 'Unable to load finding details.'));
       })
       .finally(() => setLoading(false));
   }, [id, findingId]);
@@ -74,14 +79,10 @@ export function FindingDetails() {
   return (
     <div className="max-w-4xl space-y-6">
       <div>
-        <Link
-          to={`/scans/${scan.id}`}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-200"
-        >
+        <Link to={`/scans/${scan.id}`} className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-200">
           <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
           Back to {scan.id}
         </Link>
-
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
           <SeverityLabel severity={finding.severity} isPass={finding.status === 'pass'} />
           <span className="text-slate-600" aria-hidden="true">·</span>
@@ -91,16 +92,10 @@ export function FindingDetails() {
             Score impact: {finding.scoreDeduction > 0 ? `-${finding.scoreDeduction}` : '0'} pts
           </span>
         </div>
-
-        <h1 className="mt-2 text-2xl font-semibold tracking-tight text-slate-100">
-          {finding.title}
-        </h1>
-        <p className="mt-1 font-mono text-xs text-slate-400 break-all">
-          Target: {scan.targetUrl}
-        </p>
+        <h1 className="mt-2 text-2xl font-semibold tracking-tight text-slate-100">{finding.title}</h1>
+        <p className="mt-1 font-mono text-xs text-slate-400 break-all">Target: {scan.targetUrl}</p>
       </div>
 
-      {/* 1. What was detected? */}
       <section className="rounded-lg border border-[#1f2a3e] bg-[#111827] p-6 space-y-4">
         <h2 className="text-base font-semibold text-slate-100">1. What was detected?</h2>
         <p className="text-sm text-slate-300 leading-relaxed">{finding.description}</p>
@@ -112,7 +107,6 @@ export function FindingDetails() {
         </div>
       </section>
 
-      {/* 2. Why does it matter? */}
       <section className="rounded-lg border border-[#1f2a3e] bg-[#111827] p-6 space-y-3">
         <h2 className="text-base font-semibold text-slate-100">2. Why does it matter?</h2>
         <p className="text-sm text-slate-300 leading-relaxed">{finding.whyItMatters}</p>
@@ -121,15 +115,11 @@ export function FindingDetails() {
         </p>
       </section>
 
-      {/* 3. How could it affect an application? */}
       <section className="rounded-lg border border-[#1f2a3e] bg-[#111827] p-6 space-y-3">
-        <h2 className="text-base font-semibold text-slate-100">
-          3. How could it affect an application?
-        </h2>
+        <h2 className="text-base font-semibold text-slate-100">3. How could it affect an application?</h2>
         <p className="text-sm text-slate-300 leading-relaxed">{finding.potentialImpact}</p>
       </section>
 
-      {/* 4. What is the recommended fix? */}
       <section className="rounded-lg border border-[#1f2a3e] bg-[#111827] p-6 space-y-3">
         <h2 className="text-base font-semibold text-slate-100">4. What is the recommended fix?</h2>
         <p className="text-sm text-slate-300 leading-relaxed">{finding.recommendedRemediation}</p>
@@ -146,15 +136,12 @@ export function FindingDetails() {
         )}
       </section>
 
-      {/* 5. Example of a secure configuration */}
       <section className="rounded-lg border border-[#1f2a3e] bg-[#111827] p-6 space-y-3">
         <div className="flex items-center justify-between gap-4">
-          <h2 className="text-base font-semibold text-slate-100">
-            5. Example of a secure configuration
-          </h2>
+          <h2 className="text-base font-semibold text-slate-100">5. Example of a secure configuration</h2>
           <button
             type="button"
-            onClick={handleCopySnippet}
+            onClick={() => void handleCopySnippet()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-300 border border-[#2a3852] hover:bg-[#162033] rounded-md transition-colors cursor-pointer whitespace-nowrap"
           >
             {copied ? (
@@ -170,7 +157,6 @@ export function FindingDetails() {
             )}
           </button>
         </div>
-
         <pre className="rounded-md bg-[#0b1120] border border-[#1f2a3e] p-4 font-mono text-xs text-sky-200 overflow-x-auto leading-relaxed">
           <code>{finding.secureConfigExample}</code>
         </pre>

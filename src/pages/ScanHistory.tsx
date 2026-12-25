@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Download, Plus, Search, Trash2 } from 'lucide-react';
+import { formatUserFacingError } from '../lib/firebase.ts';
 import { api } from '../services/api.ts';
+import { firestoreService } from '../services/firestoreService.ts';
 import { formatDateTime, SCAN_TYPE_LABELS, type ScanRecord } from '../types.ts';
 import { scoreColorClass } from '../components/SeverityLabel.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
@@ -18,31 +20,52 @@ export function ScanHistory() {
   const loadScans = useCallback(async () => {
     setError(null);
     try {
-      const data = await api.listScans({ search, status: statusFilter });
-      setScans(data.scans);
+      const data = await firestoreService.listScans(100);
+      setScans(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load scan history.');
+      setError(formatUserFacingError(err, 'Unable to load scan history.'));
     } finally {
       setLoading(false);
     }
-  }, [search, statusFilter]);
+  }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadScans();
-    }, 150);
-    return () => window.clearTimeout(timer);
+    void loadScans();
   }, [loadScans]);
+
+  const filteredScans = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return scans.filter((s) => {
+      if (statusFilter !== 'all' && s.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        s.targetUrl.toLowerCase().includes(q) ||
+        s.id.toLowerCase().includes(q) ||
+        s.scanType.toLowerCase().includes(q)
+      );
+    });
+  }, [scans, search, statusFilter]);
+
+  const handleDownloadPdf = async (scan: ScanRecord) => {
+    try {
+      const detail = await firestoreService.getScanWithFindings(scan.id);
+      if (detail) {
+        await api.downloadPdfReport(detail.scan, detail.findings);
+      }
+    } catch (err) {
+      setError(formatUserFacingError(err, 'Failed to download PDF report.'));
+    }
+  };
 
   const confirmDelete = async () => {
     if (!pendingDelete) return;
     setDeleting(true);
     try {
-      await api.deleteScan(pendingDelete.id);
+      await firestoreService.deleteScan(pendingDelete.id);
       setPendingDelete(null);
       await loadScans();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete scan.');
+      setError(formatUserFacingError(err, 'Failed to delete scan.'));
     } finally {
       setDeleting(false);
     }
@@ -54,7 +77,7 @@ export function ScanHistory() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-100">Scan History</h1>
           <p className="mt-1 text-sm text-slate-400">
-            Previously executed assessments stored persistently in SQLite.
+            Previously executed assessments saved privately in Cloud Firestore.
           </p>
         </div>
         <Link
@@ -66,13 +89,11 @@ export function ScanHistory() {
         </Link>
       </div>
 
-      {/* Filters */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-1 p-1 rounded-md border border-[#1f2a3e] bg-[#111827] w-fit">
           {[
             { id: 'all', label: 'All' },
             { id: 'completed', label: 'Completed' },
-            { id: 'running', label: 'Running' },
             { id: 'failed', label: 'Failed' },
           ].map((tab) => (
             <button
@@ -80,16 +101,13 @@ export function ScanHistory() {
               type="button"
               onClick={() => setStatusFilter(tab.id)}
               className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                statusFilter === tab.id
-                  ? 'bg-[#1e293b] text-slate-100'
-                  : 'text-slate-400 hover:text-slate-200'
+                statusFilter === tab.id ? 'bg-[#1e293b] text-slate-100' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               {tab.label}
             </button>
           ))}
         </div>
-
         <div className="relative w-full sm:w-72">
           <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
           <input
@@ -115,18 +133,15 @@ export function ScanHistory() {
               <div key={i} className="h-12 bg-[#162033] rounded animate-pulse" />
             ))}
           </div>
-        ) : scans.length === 0 ? (
+        ) : filteredScans.length === 0 ? (
           <div className="px-6 py-12 text-center space-y-3">
             <p className="text-sm font-medium text-slate-200">No scans found</p>
             <p className="text-xs text-slate-400">
               {search || statusFilter !== 'all'
                 ? 'Try adjusting your search query or status filter.'
-                : 'Start a new scan to record security assessments in SQLite.'}
+                : 'Start a new scan to record security assessments in Cloud Firestore.'}
             </p>
-            <Link
-              to="/scan/new"
-              className="inline-flex items-center gap-2 mt-2 px-4 py-2 text-sm font-medium text-white bg-sky-600 hover:bg-sky-500 rounded-md"
-            >
+            <Link to="/scan/new" className="inline-flex items-center gap-2 mt-2 px-4 py-2 text-sm font-medium text-white bg-sky-600 hover:bg-sky-500 rounded-md">
               <Plus className="w-4 h-4" />
               Start New Scan
             </Link>
@@ -146,7 +161,7 @@ export function ScanHistory() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1f2a3e]">
-                {scans.map((scan) => (
+                {filteredScans.map((scan) => (
                   <tr key={scan.id} className="hover:bg-[#162033]/60 transition-colors">
                     <td className="py-3.5 px-6 max-w-[280px]">
                       <p className="font-mono text-xs text-slate-200 truncate">{scan.targetUrl}</p>
@@ -165,35 +180,25 @@ export function ScanHistory() {
                       {scan.securityScore !== null ? `${scan.securityScore}/100` : '—'}
                     </td>
                     <td className="py-3.5 px-4 text-xs capitalize whitespace-nowrap">
-                      <span
-                        className={
-                          scan.status === 'completed'
-                            ? 'text-emerald-400'
-                            : scan.status === 'failed'
-                            ? 'text-red-400'
-                            : 'text-sky-400'
-                        }
-                      >
+                      <span className={scan.status === 'completed' ? 'text-emerald-400' : 'text-red-400'}>
                         {scan.status}
                       </span>
                     </td>
                     <td className="py-3.5 px-6 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-3">
-                        <Link
-                          to={`/scans/${scan.id}`}
-                          className="text-xs font-medium text-sky-400 hover:text-sky-300"
-                        >
+                        <Link to={`/scans/${scan.id}`} className="text-xs font-medium text-sky-400 hover:text-sky-300">
                           View Report
                         </Link>
                         {scan.status === 'completed' && (
-                          <a
-                            href={api.getPdfDownloadUrl(scan.id)}
-                            className="text-slate-400 hover:text-slate-100"
+                          <button
+                            type="button"
+                            onClick={() => void handleDownloadPdf(scan)}
+                            className="text-slate-400 hover:text-slate-100 cursor-pointer"
                             title="Download PDF Report"
                             aria-label={`Download PDF report for ${scan.targetUrl}`}
                           >
                             <Download className="w-4 h-4" />
-                          </a>
+                          </button>
                         )}
                         <button
                           type="button"
@@ -219,7 +224,7 @@ export function ScanHistory() {
         title="Delete scan record?"
         description={
           pendingDelete
-            ? `This permanently deletes ${pendingDelete.id} (${pendingDelete.targetUrl}) and all associated findings from SQLite.`
+            ? `This permanently deletes ${pendingDelete.id} (${pendingDelete.targetUrl}) and all associated findings from Cloud Firestore.`
             : ''
         }
         confirmLabel="Delete Scan"

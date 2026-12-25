@@ -1,5 +1,8 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { Loader2 } from 'lucide-react';
+import { useAuth } from './context/AuthContext.tsx';
 import { Layout } from './components/Layout.tsx';
+import { LoginPage } from './pages/LoginPage.tsx';
 import { Dashboard } from './pages/Dashboard.tsx';
 import { NewScan } from './pages/NewScan.tsx';
 import { ScanResults } from './pages/ScanResults.tsx';
@@ -10,6 +13,21 @@ import { Schedules } from './pages/Schedules.tsx';
 import { WebhookAlerts } from './pages/WebhookAlerts.tsx';
 
 export default function App() {
+  const { user, authReady } = useAuth();
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#0b1120] text-slate-300 flex items-center justify-center gap-2.5 text-sm">
+        <Loader2 className="w-4 h-4 text-sky-400 animate-spin" aria-hidden="true" />
+        <span>Verifying session...</span>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <LoginPage />;
+  }
+
   return (
     <BrowserRouter>
       <Layout>

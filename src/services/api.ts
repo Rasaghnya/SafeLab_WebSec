@@ -1,13 +1,23 @@
+import { auth } from '../lib/firebase.ts';
 import type {
-  DashboardStats,
   FindingRecord,
   ScanRecord,
-  ScanScheduleRecord,
   ScanType,
-  ScheduleFrequency,
-  WebhookDeliveryRecord,
+  StatelessScanPayload,
   WebhookRecord,
 } from '../types.ts';
+
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in with Google to run security scans.');
+  }
+  const token = await user.getIdToken();
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+}
 
 async function parseApiResponse<T>(res: Response): Promise<T> {
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
@@ -17,167 +27,116 @@ async function parseApiResponse<T>(res: Response): Promise<T> {
   return data;
 }
 
+export interface WebhookOutcomeDto {
+  webhookId: string;
+  webhookName: string;
+  eventType: 'scan.severity_alert' | 'webhook.test';
+  triggerReason: string;
+  status: 'delivered' | 'failed';
+  responseStatus: number | null;
+  durationMs: number | null;
+  errorMessage: string | null;
+  payloadPreview: string;
+}
+
 export const api = {
-  async getDashboard(): Promise<DashboardStats> {
-    const res = await fetch('/api/dashboard');
-    return parseApiResponse<DashboardStats>(res);
-  },
-
-  async listScans(params?: { search?: string; status?: string }): Promise<{ scans: ScanRecord[] }> {
-    const qs = new URLSearchParams();
-    if (params?.search) qs.set('search', params.search);
-    if (params?.status && params.status !== 'all') qs.set('status', params.status);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    const res = await fetch(`/api/scans${suffix}`);
-    return parseApiResponse<{ scans: ScanRecord[] }>(res);
-  },
-
-  async startScan(payload: {
-    targetUrl: string;
-    scanType: ScanType;
-    authorized: boolean;
-    allowLocalLab: boolean;
-    requestTimeoutMs: number;
-    followRedirects: boolean;
-  }): Promise<{ scan: ScanRecord }> {
-    const res = await fetch('/api/scans', {
+  async validateTarget(url: string, allowLocalLab: boolean): Promise<{ valid: boolean; normalizedUrl: string }> {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/validate-target', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    return parseApiResponse<{ scan: ScanRecord }>(res);
-  },
-
-  async getScan(scanId: string): Promise<{ scan: ScanRecord; findings: FindingRecord[] }> {
-    const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}`);
-    return parseApiResponse<{ scan: ScanRecord; findings: FindingRecord[] }>(res);
-  },
-
-  async getFinding(
-    scanId: string,
-    findingId: number
-  ): Promise<{ scan: ScanRecord; finding: FindingRecord }> {
-    const res = await fetch(
-      `/api/scans/${encodeURIComponent(scanId)}/findings/${encodeURIComponent(String(findingId))}`
-    );
-    return parseApiResponse<{ scan: ScanRecord; finding: FindingRecord }>(res);
-  },
-
-  async deleteScan(scanId: string): Promise<{ deleted: boolean; id: string }> {
-    const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}`, {
-      method: 'DELETE',
-    });
-    return parseApiResponse<{ deleted: boolean; id: string }>(res);
-  },
-
-  getPdfDownloadUrl(scanId: string): string {
-    return `/api/scans/${encodeURIComponent(scanId)}/report.pdf`;
-  },
-
-  async listWebhooks(): Promise<{
-    webhooks: WebhookRecord[];
-    deliveries: WebhookDeliveryRecord[];
-  }> {
-    const res = await fetch('/api/webhooks');
-    return parseApiResponse<{ webhooks: WebhookRecord[]; deliveries: WebhookDeliveryRecord[] }>(res);
-  },
-
-  async createWebhook(payload: {
-    name: string;
-    url: string;
-    signingSecret?: string;
-    minSeverity: 'Critical' | 'High';
-    allowLocalLab: boolean;
-  }): Promise<{ webhook: WebhookRecord }> {
-    const res = await fetch('/api/webhooks', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    return parseApiResponse<{ webhook: WebhookRecord }>(res);
-  },
-
-  async updateWebhook(
-    id: string,
-    patch: { enabled?: boolean; minSeverity?: 'Critical' | 'High'; name?: string }
-  ): Promise<{ webhook: WebhookRecord }> {
-    const res = await fetch(`/api/webhooks/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    });
-    return parseApiResponse<{ webhook: WebhookRecord }>(res);
-  },
-
-  async testWebhook(id: string): Promise<{
-    result: {
-      ok: boolean;
-      responseStatus: number | null;
-      durationMs: number | null;
-      errorMessage: string | null;
-    };
-  }> {
-    const res = await fetch(`/api/webhooks/${encodeURIComponent(id)}/test`, {
-      method: 'POST',
+      headers,
+      body: JSON.stringify({ url, allowLocalLab }),
     });
     return parseApiResponse(res);
   },
 
-  async deleteWebhook(id: string): Promise<{ deleted: boolean; id: string }> {
-    const res = await fetch(`/api/webhooks/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    });
-    return parseApiResponse<{ deleted: boolean; id: string }>(res);
-  },
-
-  async listSchedules(): Promise<{ schedules: ScanScheduleRecord[] }> {
-    const res = await fetch('/api/schedules');
-    return parseApiResponse<{ schedules: ScanScheduleRecord[] }>(res);
-  },
-
-  async createSchedule(payload: {
-    name: string;
+  async runScan(payload: {
     targetUrl: string;
     scanType: ScanType;
-    frequency: ScheduleFrequency;
-    runHourUtc: number;
-    dayOfWeek: number | null;
     authorized: boolean;
     allowLocalLab: boolean;
     requestTimeoutMs: number;
     followRedirects: boolean;
-  }): Promise<{ schedule: ScanScheduleRecord }> {
-    const res = await fetch('/api/schedules', {
+  }): Promise<{ result: StatelessScanPayload }> {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/scans/run', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(payload),
     });
-    return parseApiResponse<{ schedule: ScanScheduleRecord }>(res);
+    return parseApiResponse(res);
   },
 
-  async updateSchedule(
-    id: string,
-    patch: { enabled?: boolean; frequency?: ScheduleFrequency; runHourUtc?: number; dayOfWeek?: number | null }
-  ): Promise<{ schedule: ScanScheduleRecord }> {
-    const res = await fetch(`/api/schedules/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    });
-    return parseApiResponse<{ schedule: ScanScheduleRecord }>(res);
-  },
-
-  async runScheduleNow(id: string): Promise<{ scan: ScanRecord; schedule: ScanScheduleRecord }> {
-    const res = await fetch(`/api/schedules/${encodeURIComponent(id)}/run`, {
+  async downloadPdfReport(scan: ScanRecord, findings: FindingRecord[]): Promise<void> {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/reports/pdf', {
       method: 'POST',
+      headers,
+      body: JSON.stringify({ scan, findings }),
     });
-    return parseApiResponse<{ scan: ScanRecord; schedule: ScanScheduleRecord }>(res);
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errData.error || 'Failed to generate PDF report.');
+    }
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = `SafeLab-Report-${scan.id.replace(/[^a-zA-Z0-9_-]/g, '')}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
   },
 
-  async deleteSchedule(id: string): Promise<{ deleted: boolean; id: string }> {
-    const res = await fetch(`/api/schedules/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
+  async testWebhook(webhook: WebhookRecord): Promise<{ outcome: WebhookOutcomeDto }> {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/webhooks/test', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        webhook: {
+          id: webhook.id,
+          name: webhook.name,
+          url: webhook.url,
+          minSeverity: webhook.minSeverity,
+          allowLocalLab: webhook.allowLocalLab,
+          hmacSigned: webhook.hmacSigned,
+        },
+      }),
     });
-    return parseApiResponse<{ deleted: boolean; id: string }>(res);
+    return parseApiResponse(res);
+  },
+
+  async dispatchScanWebhooks(
+    webhooks: WebhookRecord[],
+    scan: ScanRecord,
+    findings: StatelessScanPayload['findings']
+  ): Promise<{ outcomes: WebhookOutcomeDto[] }> {
+    const enabled = webhooks.filter((w) => w.enabled);
+    if (enabled.length === 0) return { outcomes: [] };
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/webhooks/dispatch-scan', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        webhooks: enabled.map((w) => ({
+          id: w.id,
+          name: w.name,
+          url: w.url,
+          minSeverity: w.minSeverity,
+          allowLocalLab: w.allowLocalLab,
+          hmacSigned: w.hmacSigned,
+        })),
+        scan,
+        findings: findings.map((f) => ({
+          title: f.title,
+          severity: f.severity,
+          module: f.module,
+          status: f.status,
+        })),
+      }),
+    });
+    return parseApiResponse(res);
   },
 };

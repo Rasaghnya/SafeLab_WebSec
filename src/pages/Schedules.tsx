@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -9,7 +9,9 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
+import { formatUserFacingError } from '../lib/firebase.ts';
 import { api } from '../services/api.ts';
+import { firestoreService } from '../services/firestoreService.ts';
 import {
   formatDateTime,
   SCAN_TYPE_LABELS,
@@ -47,11 +49,11 @@ export function Schedules() {
 
   const loadSchedules = useCallback(async () => {
     try {
-      const data = await api.listSchedules();
-      setSchedules(data.schedules);
+      const list = await firestoreService.listSchedules();
+      setSchedules(list);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load scheduled scans.');
+      setError(formatUserFacingError(err, 'Unable to load scheduled scans.'));
     } finally {
       setLoading(false);
     }
@@ -60,6 +62,11 @@ export function Schedules() {
   useEffect(() => {
     void loadSchedules();
   }, [loadSchedules]);
+
+  const dueSchedules = useMemo(() => {
+    const nowMs = Date.now();
+    return schedules.filter((sch) => sch.enabled && Date.parse(sch.nextRunAt) <= nowMs);
+  }, [schedules]);
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
@@ -73,9 +80,10 @@ export function Schedules() {
 
     setSaving(true);
     try {
-      await api.createSchedule({
+      const validated = await api.validateTarget(targetUrl.trim(), allowLocalLab);
+      await firestoreService.createSchedule({
         name: name.trim(),
-        targetUrl: targetUrl.trim(),
+        targetUrl: validated.normalizedUrl,
         scanType,
         frequency,
         runHourUtc,
@@ -89,10 +97,12 @@ export function Schedules() {
       setTargetUrl('');
       setAuthorized(false);
       setAllowLocalLab(false);
-      setNotice('Recurring scan schedule saved. The background scheduler checks due jobs every 30 seconds.');
+      setNotice(
+        'Recurring scan schedule saved to Cloud Firestore. Due runs are highlighted here so you can launch them with one click while signed in.'
+      );
       await loadSchedules();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create schedule.');
+      setError(formatUserFacingError(err, 'Failed to create schedule.'));
     } finally {
       setSaving(false);
     }
@@ -101,21 +111,48 @@ export function Schedules() {
   const handleToggleEnabled = async (schedule: ScanScheduleRecord) => {
     setError(null);
     try {
-      await api.updateSchedule(schedule.id, { enabled: !schedule.enabled });
+      await firestoreService.toggleSchedule(schedule);
       await loadSchedules();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update schedule.');
+      setError(formatUserFacingError(err, 'Failed to update schedule.'));
     }
   };
 
   const handleRunNow = async (schedule: ScanScheduleRecord) => {
     setError(null);
+    setNotice(null);
     setRunningId(schedule.id);
     try {
-      const { scan } = await api.runScheduleNow(schedule.id);
-      navigate(`/scans/${scan.id}`);
+      const { result } = await api.runScan({
+        targetUrl: schedule.targetUrl,
+        scanType: schedule.scanType,
+        authorized: schedule.authorized,
+        allowLocalLab: schedule.allowLocalLab,
+        requestTimeoutMs: schedule.requestTimeoutMs,
+        followRedirects: schedule.followRedirects,
+      });
+
+      const savedScan = await firestoreService.saveScanResult(result);
+      await firestoreService.markScheduleExecuted(schedule, savedScan.id);
+
+      if (savedScan.status === 'completed' && (savedScan.criticalCount > 0 || savedScan.highCount > 0)) {
+        try {
+          const hooks = await firestoreService.listWebhooks();
+          const { outcomes } = await api.dispatchScanWebhooks(hooks, savedScan, result.findings);
+          for (const outcome of outcomes) {
+            await firestoreService.recordWebhookDelivery({
+              ...outcome,
+              scanId: savedScan.id,
+            });
+          }
+        } catch (whErr) {
+          console.error('Webhook notification warning:', whErr);
+        }
+      }
+
+      navigate(`/scans/${savedScan.id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to trigger scheduled scan.');
+      setError(formatUserFacingError(err, 'Failed to run scheduled scan.'));
       setRunningId(null);
     }
   };
@@ -124,11 +161,11 @@ export function Schedules() {
     if (!pendingDelete) return;
     setDeleting(true);
     try {
-      await api.deleteSchedule(pendingDelete.id);
+      await firestoreService.deleteSchedule(pendingDelete.id);
       setPendingDelete(null);
       await loadSchedules();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete schedule.');
+      setError(formatUserFacingError(err, 'Failed to delete schedule.'));
     } finally {
       setDeleting(false);
     }
@@ -141,9 +178,29 @@ export function Schedules() {
           Scheduled Security Scans
         </h1>
         <p className="mt-1 text-sm text-slate-400 max-w-3xl">
-          Automate daily or weekly posture checks for authorized targets. Completed runs feed directly into the Dashboard trend analytics chart and trigger Critical/High webhook alerts automatically.
+          Define daily or weekly posture checks for authorized targets stored privately in Cloud Firestore. Because SafeLab verifies your Google session for every scan, due schedules surface here for one-click execution and feed directly into Dashboard trend analytics and Critical/High webhook alerts.
         </p>
       </div>
+
+      {dueSchedules.length > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-md border border-sky-500/35 bg-sky-500/10 p-4 text-sm text-sky-200">
+          <div className="flex items-start gap-2.5">
+            <CalendarClock className="w-4 h-4 mt-0.5 shrink-0 text-sky-400" aria-hidden="true" />
+            <span>
+              {dueSchedules.length} scheduled {dueSchedules.length === 1 ? 'scan is' : 'scans are'} due for execution.
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={runningId !== null}
+            onClick={() => void handleRunNow(dueSchedules[0])}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-500 rounded-md cursor-pointer disabled:opacity-60 whitespace-nowrap"
+          >
+            <Play className="w-3.5 h-3.5" aria-hidden="true" />
+            Run Next Due
+          </button>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="flex items-start gap-2.5 rounded-md border border-red-500/35 bg-red-500/10 p-4 text-sm text-red-300">
@@ -304,7 +361,7 @@ export function Schedules() {
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-sky-600 hover:bg-sky-500 rounded-md transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
           >
             <CalendarClock className="w-4 h-4" aria-hidden="true" />
-            {saving ? 'Saving...' : 'Save Schedule'}
+            {saving ? 'Validating & Saving...' : 'Save Schedule'}
           </button>
         </div>
       </form>
@@ -325,79 +382,82 @@ export function Schedules() {
             <CalendarClock className="w-7 h-7 text-slate-500 mx-auto" aria-hidden="true" />
             <p className="text-sm font-medium text-slate-200">No recurring schedules configured</p>
             <p className="text-xs text-slate-400">
-              Schedule a daily or weekly assessment above to track posture trends automatically.
+              Schedule a daily or weekly assessment above to track posture trends over time.
             </p>
           </div>
         ) : (
           <div className="divide-y divide-[#1f2a3e]">
-            {schedules.map((sch) => (
-              <div
-                key={sch.id}
-                className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 px-6 py-4"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                    <span className="text-sm font-medium text-slate-100">{sch.name}</span>
-                    <span className="text-slate-600" aria-hidden="true">·</span>
-                    <span className="text-xs text-slate-300 capitalize">
-                      {sch.frequency === 'weekly' && sch.dayOfWeek !== null
-                        ? `Weekly (${WEEKDAYS[sch.dayOfWeek]} ${String(sch.runHourUtc).padStart(2, '0')}:00 UTC)`
-                        : `Daily (${String(sch.runHourUtc).padStart(2, '0')}:00 UTC)`}
-                    </span>
-                    <span className="text-slate-600" aria-hidden="true">·</span>
-                    <span className={`text-xs ${sch.enabled ? 'text-emerald-400' : 'text-slate-500'}`}>
-                      {sch.enabled ? 'Active' : 'Paused'}
-                    </span>
+            {schedules.map((sch) => {
+              const isDue = sch.enabled && Date.parse(sch.nextRunAt) <= Date.now();
+              return (
+                <div
+                  key={sch.id}
+                  className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 px-6 py-4"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <span className="text-sm font-medium text-slate-100">{sch.name}</span>
+                      <span className="text-slate-600" aria-hidden="true">·</span>
+                      <span className="text-xs text-slate-300 capitalize">
+                        {sch.frequency === 'weekly' && sch.dayOfWeek !== null
+                          ? `Weekly (${WEEKDAYS[sch.dayOfWeek]} ${String(sch.runHourUtc).padStart(2, '0')}:00 UTC)`
+                          : `Daily (${String(sch.runHourUtc).padStart(2, '0')}:00 UTC)`}
+                      </span>
+                      <span className="text-slate-600" aria-hidden="true">·</span>
+                      <span className={`text-xs ${sch.enabled ? (isDue ? 'text-sky-400' : 'text-emerald-400') : 'text-slate-500'}`}>
+                        {sch.enabled ? (isDue ? 'Due now' : 'Active') : 'Paused'}
+                      </span>
+                    </div>
+                    <p className="font-mono text-xs text-slate-400 break-all">
+                      {sch.targetUrl} · {SCAN_TYPE_LABELS[sch.scanType] ?? sch.scanType}
+                    </p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      Next run: {formatDateTime(sch.nextRunAt)}
+                      {sch.lastRunAt && (
+                        <>
+                          {' · '}Last run: {formatDateTime(sch.lastRunAt)}
+                        </>
+                      )}
+                      {sch.lastScanId && (
+                        <>
+                          {' · '}
+                          <Link to={`/scans/${sch.lastScanId}`} className="font-mono text-sky-400 hover:underline">
+                            {sch.lastScanId}
+                          </Link>
+                        </>
+                      )}
+                    </p>
                   </div>
-                  <p className="font-mono text-xs text-slate-400 break-all">
-                    {sch.targetUrl} · {SCAN_TYPE_LABELS[sch.scanType] ?? sch.scanType}
-                  </p>
-                  <p className="text-[11px] text-slate-500 tabular-nums">
-                    Next run: {formatDateTime(sch.nextRunAt)}
-                    {sch.lastRunAt && (
-                      <>
-                        {' · '}Last run: {formatDateTime(sch.lastRunAt)}
-                      </>
-                    )}
-                    {sch.lastScanId && (
-                      <>
-                        {' · '}
-                        <Link to={`/scans/${sch.lastScanId}`} className="font-mono text-sky-400 hover:underline">
-                          {sch.lastScanId}
-                        </Link>
-                      </>
-                    )}
-                  </p>
-                </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={runningId === sch.id}
-                    onClick={() => handleRunNow(sch)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-sky-300 border border-sky-500/35 hover:bg-sky-500/10 rounded-md cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                  >
-                    <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                    {runningId === sch.id ? 'Starting...' : 'Run Now'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleEnabled(sch)}
-                    className="px-3 py-1.5 text-xs font-medium text-slate-300 border border-[#2a3852] hover:bg-[#162033] rounded-md cursor-pointer whitespace-nowrap"
-                  >
-                    {sch.enabled ? 'Pause' : 'Enable'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPendingDelete(sch)}
-                    className="p-1.5 text-slate-400 hover:text-red-400 cursor-pointer"
-                    aria-label={`Delete schedule ${sch.name}`}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={runningId !== null}
+                      onClick={() => void handleRunNow(sch)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-sky-300 border border-sky-500/35 hover:bg-sky-500/10 rounded-md cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                    >
+                      <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                      {runningId === sch.id ? 'Scanning...' : 'Run Now'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleEnabled(sch)}
+                      className="px-3 py-1.5 text-xs font-medium text-slate-300 border border-[#2a3852] hover:bg-[#162033] rounded-md cursor-pointer whitespace-nowrap"
+                    >
+                      {sch.enabled ? 'Pause' : 'Enable'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingDelete(sch)}
+                      className="p-1.5 text-slate-400 hover:text-red-400 cursor-pointer"
+                      aria-label={`Delete schedule ${sch.name}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

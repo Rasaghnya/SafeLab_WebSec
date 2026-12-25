@@ -1,0 +1,351 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Reusable Primitives ──────────────────────────────────────────────────
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerUid(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidHttpUrl(val) {
+      return val is string && val.size() >= 8 && val.size() <= 2048 && val.matches('^https?://.+');
+    }
+
+    function isValidScanType(val) {
+      return val in ['headers', 'cookies', 'tls', 'directories', 'misconfigurations', 'complete'];
+    }
+
+    function isValidSeverity(val) {
+      return val in ['Critical', 'High', 'Medium', 'Low', 'Informational'];
+    }
+
+    function isOptionalBoundedString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNumberRange(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] == null || data[field] is timestamp;
+    }
+
+    // ── Entity Validation Blueprints ─────────────────────────────────────────
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && isOptionalBoundedString(data, 'photoURL', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScan(data) {
+      return data.keys().hasAll([
+          'ownerId', 'targetUrl', 'normalizedUrl', 'scanType', 'status',
+          'allowLocalLab', 'authorized', 'requestTimeoutMs', 'followRedirects',
+          'redirectCount', 'durationMs', 'totalFindings',
+          'criticalCount', 'highCount', 'mediumCount', 'lowCount', 'infoCount',
+          'moduleChecks', 'createdAt', 'completedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'targetUrl', 'normalizedUrl', 'scanType', 'status',
+          'allowLocalLab', 'authorized', 'requestTimeoutMs', 'followRedirects',
+          'httpStatusCode', 'finalUrl', 'redirectCount', 'serverBanner',
+          'responseTimeMs', 'durationMs', 'securityScore', 'assessmentBand',
+          'assessmentSummary', 'errorMessage', 'totalFindings',
+          'criticalCount', 'highCount', 'mediumCount', 'lowCount', 'infoCount',
+          'moduleChecks', 'createdAt', 'completedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && isValidHttpUrl(data.targetUrl)
+        && isValidHttpUrl(data.normalizedUrl)
+        && isValidScanType(data.scanType)
+        && data.status in ['completed', 'failed']
+        && data.allowLocalLab is bool
+        && data.authorized is bool && data.authorized == true
+        && data.requestTimeoutMs is number && data.requestTimeoutMs >= 2000 && data.requestTimeoutMs <= 10000
+        && data.followRedirects is bool
+        && isOptionalNumberRange(data, 'httpStatusCode', 0, 599)
+        && isOptionalBoundedString(data, 'finalUrl', 2048)
+        && data.redirectCount is number && data.redirectCount >= 0 && data.redirectCount <= 20
+        && isOptionalBoundedString(data, 'serverBanner', 200)
+        && isOptionalNumberRange(data, 'responseTimeMs', 0, 120000)
+        && data.durationMs is number && data.durationMs >= 0 && data.durationMs <= 300000
+        && isOptionalNumberRange(data, 'securityScore', 0, 100)
+        && isOptionalBoundedString(data, 'assessmentBand', 64)
+        && isOptionalBoundedString(data, 'assessmentSummary', 600)
+        && isOptionalBoundedString(data, 'errorMessage', 1000)
+        && data.totalFindings is number && data.totalFindings >= 0 && data.totalFindings <= 500
+        && data.criticalCount is number && data.criticalCount >= 0 && data.criticalCount <= 500
+        && data.highCount is number && data.highCount >= 0 && data.highCount <= 500
+        && data.mediumCount is number && data.mediumCount >= 0 && data.mediumCount <= 500
+        && data.lowCount is number && data.lowCount >= 0 && data.lowCount <= 500
+        && data.infoCount is number && data.infoCount >= 0 && data.infoCount <= 500
+        && data.moduleChecks is list && data.moduleChecks.size() <= 40
+        && (data.moduleChecks.size() == 0 || data.moduleChecks[0] is map)
+        && data.createdAt is timestamp
+        && data.completedAt is timestamp;
+    }
+
+    function isValidFinding(data, scanId) {
+      return data.keys().hasAll([
+          'ownerId', 'scanId', 'checkKey', 'module', 'title', 'severity', 'status',
+          'description', 'evidence', 'potentialImpact', 'recommendedRemediation',
+          'technicalExplanation', 'whyItMatters', 'secureConfigExample',
+          'secureConfigLang', 'scoreDeduction', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'scanId', 'checkKey', 'module', 'title', 'severity', 'status',
+          'description', 'evidence', 'potentialImpact', 'recommendedRemediation',
+          'technicalExplanation', 'whyItMatters', 'secureConfigExample',
+          'secureConfigLang', 'referenceUrl', 'scoreDeduction', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.scanId is string && data.scanId == scanId && isValidId(data.scanId)
+        && data.checkKey is string && data.checkKey.size() >= 1 && data.checkKey.size() <= 128
+        && data.module is string && data.module.size() >= 1 && data.module.size() <= 80
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && isValidSeverity(data.severity)
+        && data.status in ['issue', 'pass']
+        && data.description is string && data.description.size() <= 2000
+        && data.evidence is string && data.evidence.size() <= 2000
+        && data.potentialImpact is string && data.potentialImpact.size() <= 2000
+        && data.recommendedRemediation is string && data.recommendedRemediation.size() <= 2000
+        && data.technicalExplanation is string && data.technicalExplanation.size() <= 2000
+        && data.whyItMatters is string && data.whyItMatters.size() <= 2000
+        && data.secureConfigExample is string && data.secureConfigExample.size() <= 2000
+        && data.secureConfigLang is string && data.secureConfigLang.size() <= 32
+        && isOptionalBoundedString(data, 'referenceUrl', 500)
+        && data.scoreDeduction is number && data.scoreDeduction >= 0 && data.scoreDeduction <= 100
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSchedule(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'targetUrl', 'scanType', 'frequency', 'runHourUtc',
+          'allowLocalLab', 'authorized', 'requestTimeoutMs', 'followRedirects',
+          'enabled', 'nextRunAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'targetUrl', 'scanType', 'frequency', 'runHourUtc',
+          'dayOfWeek', 'allowLocalLab', 'authorized', 'requestTimeoutMs',
+          'followRedirects', 'enabled', 'lastRunAt', 'lastScanId', 'nextRunAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && isValidHttpUrl(data.targetUrl)
+        && isValidScanType(data.scanType)
+        && data.frequency in ['daily', 'weekly']
+        && data.runHourUtc is number && data.runHourUtc >= 0 && data.runHourUtc <= 23
+        && isOptionalNumberRange(data, 'dayOfWeek', 0, 6)
+        && data.allowLocalLab is bool
+        && data.authorized is bool && data.authorized == true
+        && data.requestTimeoutMs is number && data.requestTimeoutMs >= 2000 && data.requestTimeoutMs <= 10000
+        && data.followRedirects is bool
+        && data.enabled is bool
+        && isOptionalTimestamp(data, 'lastRunAt')
+        && isOptionalBoundedString(data, 'lastScanId', 128)
+        && data.nextRunAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWebhook(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'url', 'minSeverity', 'enabled', 'allowLocalLab',
+          'hmacSigned', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'url', 'minSeverity', 'enabled', 'allowLocalLab',
+          'hmacSigned', 'lastTriggeredAt', 'lastStatusCode', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && isValidHttpUrl(data.url)
+        && data.minSeverity in ['Critical', 'High']
+        && data.enabled is bool
+        && data.allowLocalLab is bool
+        && data.hmacSigned is bool
+        && isOptionalTimestamp(data, 'lastTriggeredAt')
+        && isOptionalNumberRange(data, 'lastStatusCode', 0, 599)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWebhookDelivery(data) {
+      return data.keys().hasAll([
+          'ownerId', 'webhookId', 'webhookName', 'eventType', 'triggerReason',
+          'status', 'payloadPreview', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'webhookId', 'webhookName', 'scanId', 'eventType',
+          'triggerReason', 'status', 'responseStatus', 'durationMs',
+          'errorMessage', 'payloadPreview', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.webhookId is string && isValidId(data.webhookId)
+        && data.webhookName is string && data.webhookName.size() >= 1 && data.webhookName.size() <= 80
+        && isOptionalBoundedString(data, 'scanId', 128)
+        && data.eventType in ['scan.severity_alert', 'webhook.test']
+        && data.triggerReason is string && data.triggerReason.size() <= 200
+        && data.status in ['delivered', 'failed']
+        && isOptionalNumberRange(data, 'responseStatus', 0, 599)
+        && isOptionalNumberRange(data, 'durationMs', 0, 120000)
+        && isOptionalBoundedString(data, 'errorMessage', 500)
+        && data.payloadPreview is string && data.payloadPreview.size() <= 4000
+        && data.createdAt is timestamp;
+    }
+
+    // ── Collection Rules ─────────────────────────────────────────────────────
+
+    // 1. Private user profiles (PII strictly isolated to owner)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwnerUid(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwnerUid(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwnerUid(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 2. Security Scans (owner-scoped, immutable once completed/failed)
+    match /scans/{scanId} {
+      allow get: if isValidId(scanId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(scanId)
+        && isSignedIn()
+        && isValidScan(incoming())
+        && incoming().createdAt == request.time
+        && incoming().completedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(scanId) && isSignedIn() && existing().ownerId == request.auth.uid;
+
+      // 2a. Findings subcollection (Master Gate checks parent scan ownership)
+      match /findings/{findingId} {
+        allow get: if isValidId(scanId)
+          && isValidId(findingId)
+          && isSignedIn()
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/scans/$(scanId)).data.ownerId == request.auth.uid;
+        allow list: if isValidId(scanId)
+          && isSignedIn()
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/scans/$(scanId)).data.ownerId == request.auth.uid;
+        allow create: if isValidId(scanId)
+          && isValidId(findingId)
+          && isSignedIn()
+          && isValidFinding(incoming(), scanId)
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/scans/$(scanId))
+          && getAfter(/databases/$(database)/documents/scans/$(scanId)).data.ownerId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isValidId(scanId)
+          && isValidId(findingId)
+          && isSignedIn()
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+
+    // 3. Recurring Scan Schedules
+    match /schedules/{scheduleId} {
+      allow get: if isValidId(scheduleId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(scheduleId)
+        && isSignedIn()
+        && isValidSchedule(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(scheduleId)
+        && isSignedIn()
+        && isValidSchedule(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().targetUrl == existing().targetUrl
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: toggle / update schedule timing
+          incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'frequency', 'runHourUtc', 'dayOfWeek', 'nextRunAt', 'updatedAt'])
+          ||
+          // Action: record execution metadata after running schedule
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastRunAt', 'lastScanId', 'nextRunAt', 'updatedAt'])
+        );
+      allow delete: if isValidId(scheduleId) && isSignedIn() && existing().ownerId == request.auth.uid;
+    }
+
+    // 4. Webhook Notification Endpoints (no plaintext signing secrets)
+    match /webhooks/{webhookId} {
+      allow get: if isValidId(webhookId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(webhookId)
+        && isSignedIn()
+        && isValidWebhook(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(webhookId)
+        && isSignedIn()
+        && isValidWebhook(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: toggle or change alert threshold/name
+          incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'minSeverity', 'name', 'hmacSigned', 'updatedAt'])
+          ||
+          // Action: record last delivery outcome
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastTriggeredAt', 'lastStatusCode', 'updatedAt'])
+        );
+      allow delete: if isValidId(webhookId) && isSignedIn() && existing().ownerId == request.auth.uid;
+    }
+
+    // 5. Webhook Delivery Audit Logs (immutable once created)
+    match /webhook_deliveries/{deliveryId} {
+      allow get: if isValidId(deliveryId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(deliveryId)
+        && isSignedIn()
+        && isValidWebhookDelivery(incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/webhooks/$(incoming().webhookId))
+        && get(/databases/$(database)/documents/webhooks/$(incoming().webhookId)).data.ownerId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isValidId(deliveryId) && isSignedIn() && existing().ownerId == request.auth.uid;
+    }
+  }
+}

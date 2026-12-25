@@ -2,46 +2,54 @@
 
 SafeLab is a defensive, educational web application security assessment console built for student developers and security learners to inspect websites they own or have explicit written authorization to assess.
 
-## Runtime Note
+## Runtime & Persistence Architecture
 
-Inside this live preview environment, SafeLab runs as a complete full-stack **React + Vite + Express + SQLite (`node:sqlite`)** application on port 3000 with **zero external APIs, zero mock data, and zero billing requirements**.
+SafeLab runs as a full-stack **React + Vite + Express + Firebase (Google Auth + Cloud Firestore)** application on port 3000:
 
-Because this sandbox hosts Node.js rather than a Python/Django runtime, the live server mirrors the exact modular Django REST Framework architecture requested—including a dedicated **Django reference webhook notifier** at `docs/django_reference/webhook_notifier.py` for local Windows 11 Django projects.
+- **Authentication**: Firebase Authentication using Google Sign-In (`signInWithPopup`). Verified Google ID tokens are required on both Cloud Firestore security rules and protected Express API routes.
+- **Database**: Cloud Firestore (`users`, `scans/{scanId}/findings`, `schedules`, `webhooks`, `webhook_deliveries`), strictly scoped per authenticated owner via `firestore.rules`.
+- **Stateless Express Scanning Engine**: Executes non-invasive passive security checks, generates binary PDF reports (`pdfkit`), validates targets against SSRF/DNS rebinding, and dispatches Critical/High webhook alerts signed with server-derived HMAC-SHA256 keys (no plaintext webhook secrets are stored in Firestore).
+- **Django Reference Equivalents**: Reference Python implementations for local Django projects remain in `docs/django_reference/`.
 
-## Live Modular Architecture
+## Modular Project Structure
 
 ```text
-server.ts                              # Express REST API + Vite middleware
+server.ts                              # Express API (Firebase token verification) + Vite middleware
 server/
-  db.ts                                # SQLite persistence (data/safelab.db) with prepared statements
+  authMiddleware.ts                    # Verifies Firebase Google ID tokens via firebase-admin/auth
   safety.ts                            # SSRF protection, DNS pinning, IP blocking, rate limiter
-  types.ts                             # Shared domain types
-  webhookNotifier.ts                   # Critical/High webhook alert engine + HMAC-SHA256 signing
-  scheduler.ts                         # Daily/weekly recurring scan scheduler worker
+  types.ts                             # Shared server domain types
+  webhookDispatcher.ts                 # Stateless SSRF-safe webhook dispatcher + HMAC-SHA256 signing
   scanner/
     headerScanner.ts                   # Module 1: CSP, HSTS, XCTO, XFO, Referrer, Permissions
     cookieScanner.ts                   # Module 2: Secure, HttpOnly, SameSite, expiry (values redacted)
     tlsScanner.ts                      # Module 3: Native TLS cert trust, hostname, expiry, protocol
     directoryScanner.ts                # Module 4: Fixed 6-path directory listing detector
     misconfigurationScanner.ts         # Module 5: Banners, robots.txt, sitemap.xml, dotfile indicators
-    assessmentEngine.ts                # Module 6: Deduplication, transparent scoring, alert dispatch
+    runner.ts                          # Stateless scan orchestrator & transparent scoring engine
     pdfReport.ts                       # Binary PDF report generator (pdfkit)
 src/
-  services/api.ts                      # Fetch API client for all backend endpoints
-  components/                          # Sidebar Layout, SeverityLabel, ConfirmDialog
+  lib/firebase.ts                      # Firebase client SDK initialization & error helpers
+  context/AuthContext.tsx              # Google Sign-In state, readiness gate, private user profile sync
+  services/firestoreService.ts         # Owner-scoped, limit-bounded Firestore CRUD & aggregations
+  services/api.ts                      # Authenticated Fetch client (Bearer ID token)
+  components/                          # Layout, ErrorBoundary, SeverityLabel, ConfirmDialog
   pages/
-    Dashboard.tsx                      # Real SQLite metrics + Recharts severity chart
+    LoginPage.tsx                      # Google Sign-In entry screen
+    Dashboard.tsx                      # Real Firestore metrics, severity distribution & trend chart
     NewScan.tsx                        # Validation, 6 scan profiles, authorization checkbox
-    ScanResults.tsx                    # Live polling progress + filterable findings
+    ScanResults.tsx                    # Summary metrics, module checks, filterable findings
     FindingDetails.tsx                 # 5-part beginner-friendly breakdown + config snippets
-    ScanHistory.tsx                    # Searchable SQLite archive + delete confirmation
-    Reports.tsx                        # Downloadable PDF assessment reports
-    Schedules.tsx                      # Daily/weekly recurring scan scheduler
-    WebhookAlerts.tsx                  # Webhook alert management + delivery audit log
+    ScanHistory.tsx                    # Searchable Firestore archive + delete confirmation
+    Reports.tsx                        # Authenticated downloadable PDF assessment reports
+    Schedules.tsx                      # Daily/weekly schedule definitions + due-run execution
+    WebhookAlerts.tsx                  # Webhook alert endpoints + immutable delivery audit log
 docs/
   django_reference/
     webhook_notifier.py                # Python/Django reference webhook module
     run_scheduled_scans.py             # Python/Django reference cron-like management command
+firestore.rules                        # Owner-isolated Firestore security rules
+firebase-blueprint.json                # Database entity & field schema blueprint
 ```
 
 ## Transparent Scoring Rubric
@@ -58,29 +66,28 @@ Every scan starts at **100 points**. Deductions apply once per unique finding (d
 
 Missing security headers are never classified as Critical vulnerabilities.
 
-## REST API Endpoints
+## Express API Endpoints
 
-- `GET /api/dashboard` — Aggregated metrics, severity distribution, and recent scans from SQLite.
-- `GET /api/scans` — Searchable and status-filterable scan history.
-- `POST /api/scans` — Validates URL/DNS/authorization and initiates an asynchronous scan (`202 Accepted`).
-- `GET /api/scans/:id` — Returns live progress, metadata, and persisted findings.
-- `GET /api/scans/:id/findings/:findingId` — Detailed educational view for a single finding.
-- `DELETE /api/scans/:id` — Deletes a scan and cascades to its findings.
-- `GET /api/scans/:id/report.pdf` — Generates and downloads a binary PDF report.
-- `GET /api/webhooks` — Lists registered webhook endpoints (secrets omitted) and delivery audit log.
-- `POST /api/webhooks` — Registers an SSRF-validated webhook alert endpoint.
-- `PATCH /api/webhooks/:id` — Enables/pauses or updates threshold/name.
-- `POST /api/webhooks/:id/test` — Dispatches a safe synthetic test alert.
-- `DELETE /api/webhooks/:id` — Deletes a webhook endpoint.
+- `GET /api/meta` — Public scoring rubric metadata.
+- `POST /api/validate-target` — Validates target URL and DNS resolution against SSRF rules *(requires verified Google ID token)*.
+- `POST /api/scans/run` — Executes passive scan modules and returns structured results for Firestore persistence *(requires verified Google ID token)*.
+- `POST /api/reports/pdf` — Generates and streams a binary PDF report from an authenticated scan payload *(requires verified Google ID token)*.
+- `POST /api/webhooks/test` — Dispatches a safe synthetic test alert with server-derived HMAC-SHA256 signing *(requires verified Google ID token)*.
+- `POST /api/webhooks/dispatch-scan` — Evaluates Critical/High thresholds and dispatches matching webhook alerts *(requires verified Google ID token)*.
+
+## Environment Configuration
+
+Optional server environment variable (defined in `.env.example` if overriding default ephemeral key):
+
+- `WEBHOOK_SIGNING_MASTER_KEY` — Optional secret used to derive persistent per-webhook HMAC-SHA256 signing keys (`X-SafeLab-Signature`). If omitted, a cryptographically random key is generated per server boot.
 
 ## Security Safeguards
 
+- All Cloud Firestore documents and operational API endpoints require a verified Google account (`email_verified === true`) and strict `ownerId` isolation.
 - Explicit authorization confirmation enforced on both frontend and backend.
 - Strict `http://` and `https://` scheme validation; embedded URL credentials rejected.
 - DNS resolution checks with IP pinning prevent loopback, RFC 1918 private networks, link-local/cloud metadata (`169.254.169.254`), and DNS rebinding attacks.
 - Loopback testing requires explicitly enabling **Local Lab Mode**.
-- Redirects are re-validated at every hop (maximum 5 hops).
-- Response size capped at 256 KB with configurable timeouts (2–10s) and per-client cooldown rate limiting.
-- Raw cookie values and sensitive file contents are never stored or returned.
-- All SQLite operations use prepared statements with parameterized bindings.
-- Webhook payloads support optional HMAC-SHA256 signing (`X-SafeLab-Signature`), and signing secrets are never returned by the API.
+- Redirects are re-validated at every hop (maximum 5 hops); response size capped at 256 KB.
+- Raw cookie values, sensitive file contents, and plaintext webhook secrets are never stored in Firestore.
+- **Note**: Before sharing this app broadly, review and further harden `firestore.rules` (for example, adding App Check or tighter server-side validation as needed).

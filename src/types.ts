@@ -10,14 +10,6 @@ export type ScanStatus = 'pending' | 'running' | 'completed' | 'failed';
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low' | 'Informational';
 export type FindingStatus = 'issue' | 'pass';
 
-export interface StageLogEntry {
-  module: string;
-  label: string;
-  status: 'pending' | 'running' | 'done' | 'skipped' | 'error';
-  message: string;
-  timestamp: string;
-}
-
 export interface ModuleCheckItem {
   module: string;
   name: string;
@@ -26,7 +18,8 @@ export interface ModuleCheckItem {
 }
 
 export interface FindingRecord {
-  id: number;
+  id: string;
+  ownerId: string;
   scanId: string;
   checkKey: string;
   module: string;
@@ -48,10 +41,11 @@ export interface FindingRecord {
 
 export interface ScanRecord {
   id: string;
+  ownerId: string;
   targetUrl: string;
   normalizedUrl: string;
   scanType: ScanType;
-  status: ScanStatus;
+  status: 'completed' | 'failed';
   allowLocalLab: boolean;
   authorized: boolean;
   requestTimeoutMs: number;
@@ -61,14 +55,10 @@ export interface ScanRecord {
   redirectCount: number;
   serverBanner: string | null;
   responseTimeMs: number | null;
-  durationMs: number | null;
+  durationMs: number;
   securityScore: number | null;
   assessmentBand: string | null;
   assessmentSummary: string | null;
-  progressPercent: number;
-  currentStage: string;
-  stageLog: StageLogEntry[];
-  moduleChecks: ModuleCheckItem[];
   errorMessage: string | null;
   totalFindings: number;
   criticalCount: number;
@@ -76,14 +66,16 @@ export interface ScanRecord {
   mediumCount: number;
   lowCount: number;
   infoCount: number;
+  moduleChecks: ModuleCheckItem[];
   createdAt: string;
-  completedAt: string | null;
+  completedAt: string;
 }
 
 export type ScheduleFrequency = 'daily' | 'weekly';
 
 export interface ScanScheduleRecord {
   id: string;
+  ownerId: string;
   name: string;
   targetUrl: string;
   scanType: ScanType;
@@ -99,6 +91,7 @@ export interface ScanScheduleRecord {
   lastScanId: string | null;
   nextRunAt: string;
   createdAt: string;
+  updatedAt: string;
 }
 
 export interface TrendPoint {
@@ -115,12 +108,10 @@ export interface DashboardStats {
   totalScans: number;
   successfulScans: number;
   failedScans: number;
-  runningScans: number;
   totalFindings: number;
   averageScore: number | null;
   activeWebhookCount: number;
   activeScheduleCount: number;
-  scoringRubric: Record<Severity, number>;
   severityDistribution: {
     severity: Severity;
     count: number;
@@ -132,23 +123,26 @@ export interface DashboardStats {
 
 export interface WebhookRecord {
   id: string;
+  ownerId: string;
   name: string;
   url: string;
-  hasSecret: boolean;
   minSeverity: 'Critical' | 'High';
   enabled: boolean;
   allowLocalLab: boolean;
+  hmacSigned: boolean;
   lastTriggeredAt: string | null;
   lastStatusCode: number | null;
   createdAt: string;
+  updatedAt: string;
 }
 
 export interface WebhookDeliveryRecord {
-  id: number;
+  id: string;
+  ownerId: string;
   webhookId: string;
   webhookName: string;
   scanId: string | null;
-  eventType: string;
+  eventType: 'scan.severity_alert' | 'webhook.test';
   triggerReason: string;
   status: 'delivered' | 'failed';
   responseStatus: number | null;
@@ -156,6 +150,36 @@ export interface WebhookDeliveryRecord {
   errorMessage: string | null;
   payloadPreview: string;
   createdAt: string;
+}
+
+export interface StatelessScanPayload {
+  id: string;
+  targetUrl: string;
+  normalizedUrl: string;
+  scanType: ScanType;
+  status: 'completed' | 'failed';
+  allowLocalLab: boolean;
+  authorized: boolean;
+  requestTimeoutMs: number;
+  followRedirects: boolean;
+  httpStatusCode: number | null;
+  finalUrl: string | null;
+  redirectCount: number;
+  serverBanner: string | null;
+  responseTimeMs: number | null;
+  durationMs: number;
+  securityScore: number | null;
+  assessmentBand: string | null;
+  assessmentSummary: string | null;
+  errorMessage: string | null;
+  totalFindings: number;
+  criticalCount: number;
+  highCount: number;
+  mediumCount: number;
+  lowCount: number;
+  infoCount: number;
+  moduleChecks: ModuleCheckItem[];
+  findings: Omit<FindingRecord, 'ownerId' | 'scanId' | 'createdAt'>[];
 }
 
 export const SCAN_TYPE_OPTIONS: { id: ScanType; label: string; description: string }[] = [

@@ -5,12 +5,15 @@ import {
   CheckCircle2,
   Plus,
   Send,
+  ShieldCheck,
   Trash2,
   Webhook,
   X,
   XCircle,
 } from 'lucide-react';
+import { formatUserFacingError } from '../lib/firebase.ts';
 import { api } from '../services/api.ts';
+import { firestoreService } from '../services/firestoreService.ts';
 import {
   formatDateTime,
   formatDuration,
@@ -29,7 +32,7 @@ export function WebhookAlerts() {
   // Form state
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
-  const [signingSecret, setSigningSecret] = useState('');
+  const [hmacSigned, setHmacSigned] = useState(true);
   const [minSeverity, setMinSeverity] = useState<'Critical' | 'High'>('High');
   const [allowLocalLab, setAllowLocalLab] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -42,12 +45,15 @@ export function WebhookAlerts() {
 
   const loadData = useCallback(async () => {
     try {
-      const data = await api.listWebhooks();
-      setWebhooks(data.webhooks);
-      setDeliveries(data.deliveries);
+      const [hooks, logs] = await Promise.all([
+        firestoreService.listWebhooks(),
+        firestoreService.listWebhookDeliveries(50),
+      ]);
+      setWebhooks(hooks);
+      setDeliveries(logs);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load webhook configuration.');
+      setError(formatUserFacingError(err, 'Unable to load webhook configuration.'));
     } finally {
       setLoading(false);
     }
@@ -63,22 +69,23 @@ export function WebhookAlerts() {
     setNotice(null);
     setSaving(true);
     try {
-      await api.createWebhook({
+      const validated = await api.validateTarget(url.trim(), allowLocalLab);
+      await firestoreService.createWebhook({
         name: name.trim(),
-        url: url.trim(),
-        signingSecret: signingSecret.trim() || undefined,
+        url: validated.normalizedUrl,
         minSeverity,
         allowLocalLab,
+        hmacSigned,
       });
       setName('');
       setUrl('');
-      setSigningSecret('');
+      setHmacSigned(true);
       setMinSeverity('High');
       setAllowLocalLab(false);
       setNotice('Webhook alert endpoint saved. It will trigger automatically when matching scans complete.');
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to register webhook endpoint.');
+      setError(formatUserFacingError(err, 'Failed to register webhook endpoint.'));
     } finally {
       setSaving(false);
     }
@@ -87,10 +94,10 @@ export function WebhookAlerts() {
   const handleToggleEnabled = async (hook: WebhookRecord) => {
     setError(null);
     try {
-      await api.updateWebhook(hook.id, { enabled: !hook.enabled });
+      await firestoreService.toggleWebhook(hook);
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update webhook.');
+      setError(formatUserFacingError(err, 'Failed to update webhook.'));
     }
   };
 
@@ -99,15 +106,19 @@ export function WebhookAlerts() {
     setNotice(null);
     setTestingId(hook.id);
     try {
-      const { result } = await api.testWebhook(hook.id);
-      if (result.ok) {
-        setNotice(`Test delivery to "${hook.name}" succeeded (HTTP ${result.responseStatus}).`);
+      const { outcome } = await api.testWebhook(hook);
+      await firestoreService.recordWebhookDelivery({
+        ...outcome,
+        scanId: null,
+      });
+      if (outcome.status === 'delivered') {
+        setNotice(`Test delivery to "${hook.name}" succeeded (HTTP ${outcome.responseStatus}).`);
       } else {
-        setError(`Test delivery to "${hook.name}" failed: ${result.errorMessage ?? 'No response'}`);
+        setError(`Test delivery to "${hook.name}" failed: ${outcome.errorMessage ?? 'No response'}`);
       }
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Test delivery failed.');
+      setError(formatUserFacingError(err, 'Test delivery failed.'));
     } finally {
       setTestingId(null);
     }
@@ -117,11 +128,11 @@ export function WebhookAlerts() {
     if (!pendingDelete) return;
     setDeleting(true);
     try {
-      await api.deleteWebhook(pendingDelete.id);
+      await firestoreService.deleteWebhook(pendingDelete.id);
       setPendingDelete(null);
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete webhook.');
+      setError(formatUserFacingError(err, 'Failed to delete webhook.'));
     } finally {
       setDeleting(false);
     }
@@ -205,41 +216,44 @@ export function WebhookAlerts() {
               className="mt-1.5 w-full rounded-md border border-[#2a3852] bg-[#0b1120] px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
             />
           </div>
-
-          <div className="md:col-span-2">
-            <label htmlFor="wh-secret" className="block text-xs font-medium text-slate-300">
-              Optional HMAC-SHA256 Signing Secret
-            </label>
-            <input
-              id="wh-secret"
-              type="password"
-              value={signingSecret}
-              onChange={(e) => setSigningSecret(e.target.value)}
-              placeholder="Used to sign X-SafeLab-Signature header (never returned in API responses)"
-              className="mt-1.5 w-full rounded-md border border-[#2a3852] bg-[#0b1120] px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-            />
-          </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2 border-t border-[#1f2a3e]">
+        <div className="space-y-3 pt-3 border-t border-[#1f2a3e]">
           <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer">
             <input
               type="checkbox"
-              checked={allowLocalLab}
-              onChange={(e) => setAllowLocalLab(e.target.checked)}
+              checked={hmacSigned}
+              onChange={(e) => setHmacSigned(e.target.checked)}
               className="mt-0.5 h-4 w-4 accent-sky-500 rounded"
             />
-            <span>Allow loopback receiver (<span className="font-mono">localhost</span>) for local lab testing</span>
+            <span className="flex items-start gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 mt-0.5 text-sky-400 shrink-0" aria-hidden="true" />
+              <span>
+                Sign requests with server-derived HMAC-SHA256 (<span className="font-mono">X-SafeLab-Signature</span>). Signing keys are derived on the server and no plaintext secrets are stored in Cloud Firestore.
+              </span>
+            </span>
           </label>
 
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-sky-600 hover:bg-sky-500 rounded-md transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            {saving ? 'Saving...' : 'Add Webhook'}
-          </button>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allowLocalLab}
+                onChange={(e) => setAllowLocalLab(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-sky-500 rounded"
+              />
+              <span>Allow loopback receiver (<span className="font-mono">localhost</span>) for local lab testing</span>
+            </label>
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-sky-600 hover:bg-sky-500 rounded-md transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              {saving ? 'Validating & Saving...' : 'Add Webhook'}
+            </button>
+          </div>
         </div>
       </form>
 
@@ -276,7 +290,7 @@ export function WebhookAlerts() {
                     <span className="text-xs text-slate-300">
                       {hook.minSeverity === 'Critical' ? 'Critical only' : 'Critical & High'}
                     </span>
-                    {hook.hasSecret && (
+                    {hook.hmacSigned && (
                       <>
                         <span className="text-slate-600" aria-hidden="true">·</span>
                         <span className="text-xs text-sky-400">HMAC signed</span>
@@ -297,7 +311,7 @@ export function WebhookAlerts() {
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => handleToggleEnabled(hook)}
+                    onClick={() => void handleToggleEnabled(hook)}
                     className="px-3 py-1.5 text-xs font-medium text-slate-300 border border-[#2a3852] hover:bg-[#162033] rounded-md cursor-pointer whitespace-nowrap"
                   >
                     {hook.enabled ? 'Pause' : 'Enable'}
@@ -305,7 +319,7 @@ export function WebhookAlerts() {
                   <button
                     type="button"
                     disabled={testingId === hook.id}
-                    onClick={() => handleSendTest(hook)}
+                    onClick={() => void handleSendTest(hook)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-sky-300 border border-sky-500/35 hover:bg-sky-500/10 rounded-md cursor-pointer disabled:opacity-60 whitespace-nowrap"
                   >
                     <Send className="w-3.5 h-3.5" aria-hidden="true" />
@@ -331,7 +345,7 @@ export function WebhookAlerts() {
         <div className="px-6 py-4 border-b border-[#1f2a3e]">
           <h2 className="text-base font-semibold text-slate-100">Alert Delivery Log</h2>
           <p className="mt-0.5 text-xs text-slate-400">
-            Audit trail of automatic Critical/High alerts and manual connectivity tests stored in SQLite.
+            Audit trail of automatic Critical/High alerts and manual connectivity tests stored in Cloud Firestore.
           </p>
         </div>
 
@@ -449,7 +463,7 @@ export function WebhookAlerts() {
         title="Delete webhook endpoint?"
         description={
           pendingDelete
-            ? `Remove "${pendingDelete.name}" and its delivery history from SQLite?`
+            ? `Remove "${pendingDelete.name}" from Cloud Firestore? Existing delivery audit logs will remain preserved.`
             : ''
         }
         confirmLabel="Delete Webhook"

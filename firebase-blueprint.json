@@ -1,0 +1,264 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile stored strictly under the user's own UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "Scan": {
+      "title": "Scan",
+      "description": "Completed or failed web application security scan record owned by a single user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUrl": { "type": "string", "minLength": 8, "maxLength": 2048, "pattern": "^https?://.+" },
+        "normalizedUrl": { "type": "string", "minLength": 8, "maxLength": 2048, "pattern": "^https?://.+" },
+        "scanType": {
+          "type": "string",
+          "enum": ["headers", "cookies", "tls", "directories", "misconfigurations", "complete"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed", "failed"]
+        },
+        "allowLocalLab": { "type": "boolean" },
+        "authorized": { "type": "boolean" },
+        "requestTimeoutMs": { "type": "number" },
+        "followRedirects": { "type": "boolean" },
+        "httpStatusCode": { "type": "number" },
+        "finalUrl": { "type": "string", "maxLength": 2048 },
+        "redirectCount": { "type": "number" },
+        "serverBanner": { "type": "string", "maxLength": 200 },
+        "responseTimeMs": { "type": "number" },
+        "durationMs": { "type": "number" },
+        "securityScore": { "type": "number" },
+        "assessmentBand": { "type": "string", "maxLength": 64 },
+        "assessmentSummary": { "type": "string", "maxLength": 600 },
+        "errorMessage": { "type": "string", "maxLength": 1000 },
+        "totalFindings": { "type": "number" },
+        "criticalCount": { "type": "number" },
+        "highCount": { "type": "number" },
+        "mediumCount": { "type": "number" },
+        "lowCount": { "type": "number" },
+        "infoCount": { "type": "number" },
+        "moduleChecks": { "type": "array", "description": "Bounded summary list (max 40 entries)" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "targetUrl",
+        "normalizedUrl",
+        "scanType",
+        "status",
+        "allowLocalLab",
+        "authorized",
+        "requestTimeoutMs",
+        "followRedirects",
+        "redirectCount",
+        "durationMs",
+        "totalFindings",
+        "criticalCount",
+        "highCount",
+        "mediumCount",
+        "lowCount",
+        "infoCount",
+        "moduleChecks",
+        "createdAt",
+        "completedAt"
+      ]
+    },
+    "Finding": {
+      "title": "Finding",
+      "description": "Individual security finding or passing baseline check stored in a scan subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scanId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "checkKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "module": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "severity": {
+          "type": "string",
+          "enum": ["Critical", "High", "Medium", "Low", "Informational"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["issue", "pass"]
+        },
+        "description": { "type": "string", "maxLength": 2000 },
+        "evidence": { "type": "string", "maxLength": 2000 },
+        "potentialImpact": { "type": "string", "maxLength": 2000 },
+        "recommendedRemediation": { "type": "string", "maxLength": 2000 },
+        "technicalExplanation": { "type": "string", "maxLength": 2000 },
+        "whyItMatters": { "type": "string", "maxLength": 2000 },
+        "secureConfigExample": { "type": "string", "maxLength": 2000 },
+        "secureConfigLang": { "type": "string", "maxLength": 32 },
+        "referenceUrl": { "type": "string", "maxLength": 500 },
+        "scoreDeduction": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "scanId",
+        "checkKey",
+        "module",
+        "title",
+        "severity",
+        "status",
+        "description",
+        "evidence",
+        "potentialImpact",
+        "recommendedRemediation",
+        "technicalExplanation",
+        "whyItMatters",
+        "secureConfigExample",
+        "secureConfigLang",
+        "scoreDeduction",
+        "createdAt"
+      ]
+    },
+    "ScanSchedule": {
+      "title": "ScanSchedule",
+      "description": "Recurring daily or weekly authorized security scan schedule owned by a single user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetUrl": { "type": "string", "minLength": 8, "maxLength": 2048, "pattern": "^https?://.+" },
+        "scanType": {
+          "type": "string",
+          "enum": ["headers", "cookies", "tls", "directories", "misconfigurations", "complete"]
+        },
+        "frequency": {
+          "type": "string",
+          "enum": ["daily", "weekly"]
+        },
+        "runHourUtc": { "type": "number" },
+        "dayOfWeek": { "type": "number" },
+        "allowLocalLab": { "type": "boolean" },
+        "authorized": { "type": "boolean" },
+        "requestTimeoutMs": { "type": "number" },
+        "followRedirects": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "lastRunAt": { "type": "string", "format": "date-time" },
+        "lastScanId": { "type": "string", "maxLength": 128 },
+        "nextRunAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "targetUrl",
+        "scanType",
+        "frequency",
+        "runHourUtc",
+        "allowLocalLab",
+        "authorized",
+        "requestTimeoutMs",
+        "followRedirects",
+        "enabled",
+        "nextRunAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WebhookEndpoint": {
+      "title": "WebhookEndpoint",
+      "description": "User-configured webhook alert endpoint for Critical/High findings. Signing secrets are derived server-side and never stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "url": { "type": "string", "minLength": 8, "maxLength": 2048, "pattern": "^https?://.+" },
+        "minSeverity": {
+          "type": "string",
+          "enum": ["Critical", "High"]
+        },
+        "enabled": { "type": "boolean" },
+        "allowLocalLab": { "type": "boolean" },
+        "hmacSigned": { "type": "boolean" },
+        "lastTriggeredAt": { "type": "string", "format": "date-time" },
+        "lastStatusCode": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "url",
+        "minSeverity",
+        "enabled",
+        "allowLocalLab",
+        "hmacSigned",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WebhookDelivery": {
+      "title": "WebhookDelivery",
+      "description": "Immutable audit record of a webhook notification delivery attempt.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "webhookId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "webhookName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "scanId": { "type": "string", "maxLength": 128 },
+        "eventType": { "type": "string", "enum": ["scan.severity_alert", "webhook.test"] },
+        "triggerReason": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["delivered", "failed"] },
+        "responseStatus": { "type": "number" },
+        "durationMs": { "type": "number" },
+        "errorMessage": { "type": "string", "maxLength": 500 },
+        "payloadPreview": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "webhookId",
+        "webhookName",
+        "eventType",
+        "triggerReason",
+        "status",
+        "payloadPreview",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private profile document accessible only by its owner."
+    },
+    "/scans/{scanId}": {
+      "schema": { "$ref": "#/entities/Scan" },
+      "description": "Owner-scoped security scan records (immutable once written; deletable by owner)."
+    },
+    "/scans/{scanId}/findings/{findingId}": {
+      "schema": { "$ref": "#/entities/Finding" },
+      "description": "Security findings subcollection governed by parent scan ownership."
+    },
+    "/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/ScanSchedule" },
+      "description": "Owner-scoped recurring daily/weekly scan schedules."
+    },
+    "/webhooks/{webhookId}": {
+      "schema": { "$ref": "#/entities/WebhookEndpoint" },
+      "description": "Owner-scoped webhook notification endpoints (no plaintext secrets stored)."
+    },
+    "/webhook_deliveries/{deliveryId}": {
+      "schema": { "$ref": "#/entities/WebhookDelivery" },
+      "description": "Owner-scoped immutable webhook delivery audit log."
+    }
+  }
+}

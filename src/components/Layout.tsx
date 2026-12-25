@@ -5,12 +5,14 @@ import {
   FileText,
   History,
   LayoutDashboard,
+  LogOut,
   Menu,
   Plus,
   ShieldCheck,
   Webhook,
   X,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
 
 interface NavItem {
   label: string;
@@ -20,42 +22,17 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  {
-    label: 'Dashboard',
-    to: '/',
-    icon: LayoutDashboard,
-    match: (p) => p === '/',
-  },
-  {
-    label: 'New Scan',
-    to: '/scan/new',
-    icon: Plus,
-    match: (p) => p.startsWith('/scan/new'),
-  },
+  { label: 'Dashboard', to: '/', icon: LayoutDashboard, match: (p) => p === '/' },
+  { label: 'New Scan', to: '/scan/new', icon: Plus, match: (p) => p.startsWith('/scan/new') },
   {
     label: 'Scan History',
     to: '/history',
     icon: History,
     match: (p) => p.startsWith('/history') || p.startsWith('/scans/'),
   },
-  {
-    label: 'Reports',
-    to: '/reports',
-    icon: FileText,
-    match: (p) => p.startsWith('/reports'),
-  },
-  {
-    label: 'Schedules',
-    to: '/schedules',
-    icon: CalendarClock,
-    match: (p) => p.startsWith('/schedules'),
-  },
-  {
-    label: 'Webhook Alerts',
-    to: '/alerts',
-    icon: Webhook,
-    match: (p) => p.startsWith('/alerts'),
-  },
+  { label: 'Reports', to: '/reports', icon: FileText, match: (p) => p.startsWith('/reports') },
+  { label: 'Schedules', to: '/schedules', icon: CalendarClock, match: (p) => p.startsWith('/schedules') },
+  { label: 'Webhook Alerts', to: '/alerts', icon: Webhook, match: (p) => p.startsWith('/alerts') },
 ];
 
 function getBreadcrumb(pathname: string): string {
@@ -72,6 +49,7 @@ function getBreadcrumb(pathname: string): string {
 
 export function Layout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
+  const { user, logout } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const sidebarContent = (
@@ -120,23 +98,48 @@ export function Layout({ children }: { children: ReactNode }) {
         })}
       </nav>
 
-      <div className="border-t border-[#1f2a3e] px-5 py-4 text-xs text-slate-400 leading-relaxed">
-        <p className="font-medium text-slate-300">Authorized Use Only</p>
-        <p className="mt-1">
-          Non-invasive security posture checks for websites you own or have explicit permission to assess.
-        </p>
+      {/* Signed-in user footer */}
+      <div className="border-t border-[#1f2a3e] p-4 space-y-3">
+        {user && (
+          <div className="flex items-center gap-2.5 min-w-0">
+            {user.photoURL ? (
+              <img
+                src={user.photoURL}
+                alt={user.displayName ?? 'User avatar'}
+                referrerPolicy="no-referrer"
+                className="w-8 h-8 rounded-full border border-[#2a3852] shrink-0 object-cover"
+              />
+            ) : (
+              <div className="w-8 h-8 rounded-full bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-xs font-semibold text-sky-300 shrink-0">
+                {(user.displayName ?? user.email ?? 'U').slice(0, 1).toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium text-slate-200 truncate">
+                {user.displayName ?? 'SafeLab User'}
+              </p>
+              <p className="text-[11px] text-slate-400 truncate">{user.email}</p>
+            </div>
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => void logout()}
+          className="w-full inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-300 border border-[#26324a] hover:bg-[#162033] hover:text-white rounded-md transition-colors cursor-pointer"
+        >
+          <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+          Sign out
+        </button>
       </div>
     </div>
   );
 
   return (
     <div className="min-h-screen bg-[#0b1120] text-slate-100 flex">
-      {/* Desktop sidebar */}
       <aside className="hidden lg:block w-60 shrink-0 sticky top-0 h-screen">
         {sidebarContent}
       </aside>
 
-      {/* Mobile drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-40 lg:hidden flex">
           <div className="w-64 h-full z-50">{sidebarContent}</div>
@@ -148,7 +151,6 @@ export function Layout({ children }: { children: ReactNode }) {
         </div>
       )}
 
-      {/* Main viewport */}
       <div className="flex-1 min-w-0 flex flex-col">
         <header className="sticky top-0 z-30 h-16 border-b border-[#1f2a3e] bg-[#0b1120]/95 backdrop-blur-sm px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
